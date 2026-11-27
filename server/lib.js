@@ -92,6 +92,75 @@ export function verifyPasswordHash(password, stored) {
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
+// Products, versions, and OS hints are taken only from tokens the origin
+// actually emitted; absence is reported as absence, never guessed.
+export function extractServerSignature(serverHeader) {
+  if (!serverHeader) return null;
+  const versionMatch = serverHeader.match(/([a-z][a-z0-9._-]*)\/(\d+(?:\.\d+){0,3})/i);
+  const osMatch = serverHeader.match(/\(([^)]*(?:ubuntu|debian|centos|red hat|fedora|suse|linux|unix|win32|win64|windows|freebsd|openbsd|netbsd|darwin|macos)[^)]*)\)/i);
+  const os = osMatch ? osMatch[1].trim() : null;
+  if (!versionMatch) return { product: serverHeader.replace(/\s*\([^)]*\)/g, '').trim() || serverHeader.trim(), version: null, os, raw: serverHeader };
+  return { product: versionMatch[1].toLowerCase(), version: versionMatch[2], majorVersion: versionMatch[2].split('.')[0], os, raw: serverHeader };
+}
+
+// AI prompts are built here as pure functions so they are testable offline. The
+// model is only ever shown what the scan actually observed, which keeps its
+// output evidence-bound rather than speculative.
+export function buildScanAnalysisPrompt(result) {
+  const findings = (result.findings || []).slice(0, 20).map((f) => ({
+    id: f.id, title: f.title, severity: f.severity, category: f.category, summary: f.summary, evidence: f.evidence,
+  }));
+  const observed = {
+    target: result.target,
+    server: result.vulnerabilityIntelligence?.observedServer?.raw || null,
+    technologies: (result.technologies || []).map((t) => t.evidence),
+    posture: result.posture,
+    findings,
+  };
+  return [
+    'You are a security analyst reviewing an authorized web surface scan.',
+    'Explain, prioritize, and review only the findings listed below.',
+    'Do not invent findings. Do not speculate about behavior not shown in the evidence.',
+    'Return ONLY a JSON object, no prose, with this exact shape:',
+    '{"summary":"3-4 sentence executive narrative","triage":[{"id":"F-001","priority":"high","why":"one sentence","fix":"concrete fix"}],"review":[{"id":"F-001","likelyFalsePositive":false,"note":"why"}]}',
+    'Include every finding id exactly once in "triage".',
+    `OBSERVED SCAN RESULT:\n${JSON.stringify(observed)}`,
+  ].join('\n');
+}
+
+export function buildChatPrompt(result, question) {
+  const observed = {
+    target: result?.target,
+    posture: result?.posture,
+    findings: (result?.findings || []).map((f) => ({ id: f.id, title: f.title, severity: f.severity, summary: f.summary, evidence: f.evidence })),
+  };
+  return [
+    'You answer questions about an authorized web surface scan. Use only the observed result below.',
+    'If the answer is not supported by the data, say so plainly. Do not invent findings.',
+    `QUESTION: ${String(question).slice(0, 500)}`,
+    `OBSERVED SCAN RESULT:\n${JSON.stringify(observed)}`,
+  ].join('\n');
+}
+
+export function parseScanAnalysis(text) {
+  const raw = String(text || '');
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  let parsed;
+  try { parsed = JSON.parse(raw.slice(start, end + 1)); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object') return null;
+  return {
+    summary: typeof parsed.summary === 'string' ? parsed.summary : '',
+    triage: Array.isArray(parsed.triage)
+      ? parsed.triage.filter((t) => t && t.id).map((t) => ({ id: String(t.id), priority: ['high', 'medium', 'low'].includes(t.priority) ? t.priority : 'medium', why: String(t.why || ''), fix: String(t.fix || '') }))
+      : [],
+    review: Array.isArray(parsed.review)
+      ? parsed.review.filter((r) => r && r.id).map((r) => ({ id: String(r.id), likelyFalsePositive: r.likelyFalsePositive === true, note: String(r.note || '') }))
+      : [],
+  };
+}
+
 // One category can cost at most a single High finding, so five missing headers
 // do not score worse than one genuine high-severity gap.
 export function calculatePosture(findings) {
@@ -126,10 +195,15 @@ export function parseOpenApiSpec(specText) {
 }
 
 // JWT token validation for OAuth2/Bearer auth support.
+function oauthSecret() { return process.env.ARGUS_OAUTH_SECRET || 'default-argus-secret'; }
+
 export function validateJwtToken(token) {
   try {
     const parts = String(token || '').split('.');
     if (parts.length !== 3) return { valid: false, error: 'Invalid JWT format' };
+    // Verify the HMAC signature before trusting any claims.
+    const expected = crypto.createHmac('sha256', oauthSecret()).update(`${parts[0]}.${parts[1]}`).digest('base64url');
+    if (!safeEqual(expected, parts[2])) return { valid: false, error: 'Invalid token signature' };
     // Decode payload (base64url decode)
     const payload = Buffer.from(parts[1], 'base64').toString('utf8');
     try {
@@ -163,6 +237,7 @@ export function createSessionManager({ ttl = 3600 * 1000, maxSessions = 100 }) {
         sessions.delete(firstKey);
       }
       sessions.set(sessionId, {
+        id: sessionId,
         createdAt: Date.now(),
         expiresAt: Date.now() + ttl,
         authData,
@@ -205,12 +280,23 @@ export function createSessionManager({ ttl = 3600 * 1000, maxSessions = 100 }) {
 export function createReportGenerator() {
   return {
     generateHtml: (scanResult, outputPath) => {
+      const esc = (value) => String(value ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      const ai = scanResult.ai || {};
+      const aiTriage = Array.isArray(ai.triage) ? ai.triage : [];
+      const aiReview = Array.isArray(ai.review) ? ai.review.filter((r) => r.likelyFalsePositive) : [];
+      const aiSection = ai.status === 'ok' && (ai.summary || aiTriage.length) ? `
+  <h2>AI Analysis</h2>
+  ${ai.summary ? `<p style="font-size:14px; color:#334155; line-height:1.6;">${esc(ai.summary)}</p>` : ''}
+  ${aiTriage.length ? `<div class="findings">${aiTriage.map((t) => `<div class="finding ${esc(t.priority)}"><strong>${esc(t.id)} &middot; ${esc(String(t.priority).toUpperCase())}</strong><p style="margin:6px 0; font-size:13px;">${esc(t.why)}</p><p style="font-size:12px; color:#64748b;"><em>Fix:</em> ${esc(t.fix)}</p></div>`).join('')}</div>` : ''}
+  ${aiReview.length ? `<p style="font-size:13px; color:#991b1b;"><strong>Likely false positives:</strong> ${aiReview.map((r) => `${esc(r.id)} (${esc(r.note)})`).join('; ')}</p>` : ''}
+  <p style="font-size:11px; color:#94a3b8;">${esc(ai.note || 'AI guidance is advisory and grounded in the observed result.')}</p>
+  ` : '';
       const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Security Scan Report - ${scanResult.target}</title>
+  <title>Security Scan Report - ${esc(scanResult.target)}</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; margin: 40px; color: #333; }
     .header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 30px; border-radius: 8px; margin-bottom: 20px; color: white; }
@@ -232,7 +318,7 @@ export function createReportGenerator() {
 <body>
   <div class="header">
     <h1 style="margin:0;">Security Scan Report</h1>
-    <p style="margin:8px 0 0 0; opacity:0.9;">${scanResult.target}</p>
+    <p style="margin:8px 0 0 0; opacity:0.9;">${esc(scanResult.target)}</p>
     <p style="margin:4px 0 0 0; opacity:0.75; font-size:13px;">Scanned: ${new Date(scanResult.scannedAt).toLocaleString()}</p>
   </div>
   
@@ -243,28 +329,28 @@ export function createReportGenerator() {
     <div class="card"><h3>Total Findings</h3><div class="value">${scanResult.summary.findings}</div></div>
     <div class="card"><h3>Duration</h3><div class="value" style="font-size:20px;">${(scanResult.durationMs/1000).toFixed(1)}s</div></div>
   </div>
-  
+  ${aiSection}
   <h2>Findings by Severity</h2>
   <p style="color:#64748b; margin-bottom:15px;">High: ${scanResult.summary.high} | Medium: ${scanResult.summary.medium} | Low: ${scanResult.summary.low}</p>
   
   <div class="findings">
     ${scanResult.findings.map(f => `
       <div class="finding ${f.severity.toLowerCase()}">
-        <strong>${f.title}</strong>
-        <span class="severity-badge ${f.severity.toLowerCase()}" style="margin-left:8px;">${f.severity}</span>
-        <p style="margin:8px 0 5px 0; font-size:13px;"><em>${f.technique}</em></p>
-        <p style="font-size:12px; color:#64748b;">${f.summary.substring(0, 150)}...</p>
+        <strong>${esc(f.title)}</strong>
+        <span class="severity-badge ${f.severity.toLowerCase()}" style="margin-left:8px;">${esc(f.severity)}</span>
+        <p style="margin:8px 0 5px 0; font-size:13px;"><em>${esc(f.technique)}</em></p>
+        <p style="font-size:12px; color:#64748b;">${esc(f.summary.substring(0, 150))}...</p>
       </div>
     `).join('')}
   </div>
   
   <h2>Remediation Summary</h2>
   <ul style="font-size:13px; color:#64748b;">
-    ${scanResult.findings.map(f => `<li><strong>${f.title}</strong>: ${f.remediation.substring(0, 100)}...</li>`).join('')}
+    ${scanResult.findings.map(f => `<li><strong>${esc(f.title)}</strong>: ${esc(f.remediation.substring(0, 100))}...</li>`).join('')}
   </ul>
   
   <footer style="margin-top:40px; padding-top:20px; border-top:1px solid #e2e8f0; color:#94a3b8; font-size:12px;">
-    Generated by Sentinel Surface Scanner v1.0 | ${new Date().toLocaleString()}
+    Generated by Argus v1.0 | ${new Date().toLocaleString()}
   </footer>
 </body>
 </html>`;
@@ -280,34 +366,7 @@ export function createReportGenerator() {
   };
 }
 
-// Rate limiting for authenticated requests.
-export function createAuthRateLimiter({ windowMs = 60 * 1000, maxRequests = 50 }) {
-  const limits = new Map();
-  
-  return function check(authSessionId) {
-    const now = Date.now();
-    
-    if (limits.size > 1000) {
-      for (const [key, value] of limits.entries()) {
-        if (value.resetAt <= now) limits.delete(key);
-      }
-    }
-    
-    const entry = limits.get(authSessionId);
-    if (!entry || entry.resetAt <= now) {
-      limits.set(authSessionId, { count: 1, resetAt: now + windowMs });
-      return { allowed: true, remaining: maxRequests - 1 };
-    }
-    
-    entry.count += 1;
-    const allowed = entry.count <= maxRequests;
-    return { 
-      allowed, 
-      remaining: Math.max(0, maxRequests - entry.count),
-      retryAfter: allowed ? 0 : Math.ceil((entry.resetAt - now) / 1000) 
-    };
-  };
-}
+
 
 // OAuth2/OIDC helper for session-based auth.
 export function createOAuth2Helper() {
@@ -318,13 +377,13 @@ export function createOAuth2Helper() {
         sub: sessionId, 
         iat: Math.floor(Date.now() / 1000),
         exp: Math.floor((Date.now() + expiresIn * 1000) / 1000),
-        iss: 'sentinel-surface-scanner',
+        iss: 'argus-scanner',
       });
       
       const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
       const payloadB64 = Buffer.from(payload).toString('base64url');
       // Simple HMAC signature (for demo - in production use proper crypto)
-      const secret = process.env.SENTINEL_OAUTH_SECRET || 'default-sentinel-secret';
+      const secret = oauthSecret();
       const message = `${header}.${payloadB64}`;
       const sign = crypto.createHmac('sha256', secret).update(message).digest('base64url');
       

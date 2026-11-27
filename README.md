@@ -1,6 +1,6 @@
-# Sentinel Surface
+# Argus
 
-Sentinel Surface is an authorization-first web reconnaissance and vulnerability-analysis toolkit. It uses a real Node/Express scanner behind the dashboard and does not seed findings or pretend to scan a target.
+Argus is an authorization-first web reconnaissance and vulnerability-analysis toolkit. It uses a real Node/Express scanner behind the dashboard and does not seed findings or pretend to scan a target.
 
 ## Documentation
 
@@ -33,17 +33,17 @@ Required settings (see `.env.example`):
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `NODE_ENV=production` | yes | Enables the startup checks below |
-| `SENTINEL_USER` | yes | Basic authentication user for the dashboard and API |
-| `SENTINEL_PASSWORD` | one of | Plaintext password (`SENTINEL_PASSWORD_HASH` is preferred) |
-| `SENTINEL_PASSWORD_HASH` | one of | scrypt hash, generated with `node scripts/hash-password.mjs` |
-| `SENTINEL_ALLOWED_TARGETS` | yes | Comma-separated apex domains or suffixes the scanner may touch |
+| `ARGUS_USER` | yes | Basic authentication user for the dashboard and API |
+| `ARGUS_PASSWORD` | one of | Plaintext password (`ARGUS_PASSWORD_HASH` is preferred) |
+| `ARGUS_PASSWORD_HASH` | one of | scrypt hash, generated with `node scripts/hash-password.mjs` |
+| `ARGUS_ALLOWED_TARGETS` | yes | Comma-separated apex domains or suffixes the scanner may touch; use `*` to allow any public live site |
 | `HOST` | no | Bind address, default `127.0.0.1` |
 | `PORT` | no | Listen port, default `8787` |
 | `TRUST_PROXY` | no | Number of trusted proxies, so rate limits see the real client IP |
-| `SENTINEL_DATA_DIR` | no | Durable history location, default `./data` |
-| `SENTINEL_AUDIT_LOG` | no | Audit trail file, default `<data dir>/audit.log` |
-| `SENTINEL_SCAN_LIMIT` | no | Scan starts per IP per 10 minutes, default `10` |
-| `SENTINEL_API_LIMIT` | no | API requests per IP per minute, default `120` |
+| `ARGUS_DATA_DIR` | no | Durable history location, default `./data` |
+| `ARGUS_AUDIT_LOG` | no | Audit trail file, default `<data dir>/audit.log` |
+| `ARGUS_SCAN_LIMIT` | no | Scan starts per IP per 10 minutes, default `10` |
+| `ARGUS_API_LIMIT` | no | API requests per IP per minute, default `120` |
 | `MAX_CONCURRENT_SCANS` | no | In-flight scans, default `3` |
 | `MAX_CRAWL_ROUTES` | no | Crawl budget, default `40` |
 | `VULDB_API_KEY` | no | Enables authenticated VulDB advisory lookups |
@@ -57,7 +57,7 @@ node scripts/hash-password.mjs < secret.txt
 # scrypt$<salt>$<key>
 ```
 
-Set the printed value as `SENTINEL_PASSWORD_HASH` and leave `SENTINEL_PASSWORD` unset. The hash is verified with scrypt and compared in constant time; successful credentials are cached in memory for five minutes so API polling does not re-run the KDF.
+Set the printed value as `ARGUS_PASSWORD_HASH` and leave `ARGUS_PASSWORD` unset. The hash is verified with scrypt and compared in constant time; successful credentials are cached in memory for five minutes so API polling does not re-run the KDF.
 
 ## What a scan does
 
@@ -70,10 +70,11 @@ Set the printed value as `SENTINEL_PASSWORD_HASH` and leave `SENTINEL_PASSWORD` 
 - Evaluates an existing Content-Security-Policy for inline/eval allowances, wildcard script sources, and missing `object-src` or `base-uri`, and checks HSTS `max-age` and `includeSubDomains`.
 - Reports TLS certificate expiry from the live handshake, `__Host-`/`__Secure-` cookie prefix violations, and sensitive paths named in `robots.txt`.
 - Probes a fixed set of common web ports: 80, 443, 3000, 5000, 8000, 8008, 8080, 8443, 8888, 9000, 9443, and 10443.
-- Uses certificate-transparency data from crt.sh to discover subdomain names; controlled active mode optionally verifies the first 12 over HTTPS.
+- Uses public certificate-transparency indexes to discover subdomain names; controlled active mode optionally verifies the first 12 over HTTPS.
 - Checks additional page signals including missing `X-Content-Type-Options`, cross-origin scripts without SRI, observable CSRF-token absence on POST forms, and exposed source-map references.
 - Returns observed evidence, severity, remediation guidance, route data, service data, and a posture score.
 - If a server version is exposed, checks the current public Exploit-DB index for matching metadata and optionally queries VulDB.
+- Optional AI layer (set `ARGUS_AI_API_KEY`): evidence-bound triage with context-aware fixes, an executive summary, likely-false-positive flags, and a scan assistant chat. Degrades to a clear "not configured" state with no key.
 - Supports a separately confirmed controlled-active mode using only bounded GET, HEAD, and OPTIONS requests against the supplied origin.
 - Stores completed scans in `data/history.json` (last 50) and appends scan start, completion, and failure records to the audit log.
 
@@ -91,18 +92,18 @@ The scanner deliberately excludes authentication attempts, brute force, exploit 
 
 ## Live targets
 
-In development the allowlist is optional. Leave `SENTINEL_ALLOWED_TARGETS` unset and any public host can be scanned:
+In development the allowlist is optional. Leave `ARGUS_ALLOWED_TARGETS` unset and any public host can be scanned:
 
 ```powershell
-Remove-Item Env:SENTINEL_ALLOWED_TARGETS -ErrorAction SilentlyContinue
+Remove-Item Env:ARGUS_ALLOWED_TARGETS -ErrorAction SilentlyContinue
 npm run dev
 ```
 
 If your shell already exports an allowlist from the local-testing steps, narrow it to the site you are testing, or use `*`:
 
 ```powershell
-$env:SENTINEL_ALLOWED_TARGETS = "*"      # PowerShell
-export SENTINEL_ALLOWED_TARGETS='*'      # bash
+$env:ARGUS_ALLOWED_TARGETS = "*"      # PowerShell
+export ARGUS_ALLOWED_TARGETS='*'      # bash
 npm run dev
 ```
 
@@ -116,7 +117,7 @@ To intentionally scan a local development service:
 
 ```powershell
 $env:ALLOW_PRIVATE_TARGETS = "true"
-$env:SENTINEL_ALLOWED_TARGETS = "localhost,127.0.0.1,::1"
+$env:ARGUS_ALLOWED_TARGETS = "localhost,127.0.0.1,::1"
 npm run dev
 ```
 

@@ -1,4 +1,4 @@
-# Agent guide — Sentinel Surface
+# Agent guide — Argus
 
 Operator docs live in [README.md](README.md); first-time installation is in [DEPLOYMENT.md](DEPLOYMENT.md). This file is the map an AI agent needs before changing code.
 
@@ -44,7 +44,7 @@ Production runs need `NODE_ENV=production` plus credentials and an allowlist, an
 4. `fetchSafe` fetches with manual redirects. Each hop re-checks the allowlist and resolves again; `requestAddress` connects to the **validated IP** with `servername`/`Host` preserved, and tries the next address on refused/unreachable.
 5. `robots.txt` + `sitemap.xml`, then a depth-2 same-origin crawl capped by `MAX_CRAWL_ROUTES`.
 6. Checks: `inspectSurface` (entry page + headers + TLS cert + robots), `inspectPageContent` (entry page and every crawled route), then `deduplicateFindings`, `resequenceFindings`.
-7. Fixed port probes, crt.sh subdomain discovery, server-version intelligence, optional controlled active checks.
+7. Fixed port probes, certificate-transparency subdomain discovery, server-version intelligence, optional controlled active checks.
 8. `calculatePosture` → result assembled → job `complete`, history persisted, audit line appended.
 
 While it runs, job progress moves `Target intake → Surface mapping → Policy checks → Report assembly → Complete`; the client maps `job.stage` to the four-stage progress list.
@@ -52,8 +52,8 @@ While it runs, job progress moves `Target intake → Surface mapping → Policy 
 ## Invariants — do not break these
 
 - **Target traffic never uses global `fetch`.** Use `fetchSafe`/`requestOnce`, which pin the resolved address. Global `fetch` is only for fixed external sources (`fetchExternalText`, `lookupVulDb`).
-- **Allowlist is checked per hop**, including redirects and subdomain verification. `SENTINEL_ALLOWED_TARGETS=*` is the only way to disable it; it logs a warning.
-- **Production fails closed** in `start()` without credentials and `SENTINEL_ALLOWED_TARGETS`.
+- **Allowlist is checked per hop**, including redirects and subdomain verification. `ARGUS_ALLOWED_TARGETS=*` is the only way to disable it; it logs a warning.
+- **Production fails closed** in `start()` without credentials and `ARGUS_ALLOWED_TARGETS`.
 - **Credential comparison is constant time**; never compare hashes or passwords with `===`.
 - **Dedupe key is `title|host|technique`.** Each check must use a stable, condition-specific title (cookie names belong in the title) or repeats across routes will collapse wrongly.
 - **Scoring caps each category at one High (18 points).** Do not add per-finding deductions elsewhere.

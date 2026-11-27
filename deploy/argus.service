@@ -1,0 +1,23 @@
+# systemd unit for Argus.
+# Copy to /etc/systemd/system/argus.service, adjust User/Group/WorkingDirectory
+# and the node path in ExecStart (`which node`), then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now argus
+# Full walkthrough: DEPLOYMENT.md Part 6.
+
+[Unit]
+Description=Argus
+After=network-online.target
+
+[Service]
+Type=simple
+User=argus
+Group=argus
+WorkingDirectory=/opt/argus
+ExecStart=/usr/bin/node --env-file=/opt/argus/.env /opt/argus/server/index.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

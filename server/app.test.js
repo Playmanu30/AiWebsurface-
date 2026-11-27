@@ -6,11 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 process.env.ALLOW_PRIVATE_TARGETS = 'true';
-process.env.SENTINEL_USER = 'tester';
-process.env.SENTINEL_PASSWORD = 'secret';
-process.env.SENTINEL_ALLOWED_TARGETS = '127.0.0.1,::1';
-process.env.SENTINEL_DATA_DIR = await fs.mkdtemp(path.join(os.tmpdir(), 'sentinel-test-'));
-process.env.SENTINEL_AUDIT_LOG = path.join(process.env.SENTINEL_DATA_DIR, 'audit.log');
+process.env.ARGUS_USER = 'tester';
+process.env.ARGUS_PASSWORD = 'secret';
+process.env.ARGUS_ALLOWED_TARGETS = '127.0.0.1,::1';
+process.env.ARGUS_DATA_DIR = await fs.mkdtemp(path.join(os.tmpdir(), 'argus-test-'));
+process.env.ARGUS_AUDIT_LOG = path.join(process.env.ARGUS_DATA_DIR, 'audit.log');
 
 const { app } = await import('./index.js');
 
@@ -24,6 +24,7 @@ const handleTarget = (request, response) => {
     return;
   }
   response.setHeader('content-type', 'text/html');
+  response.setHeader('server', 'TestServer (Ubuntu)');
   // A policy that is present but weak, a form without a CSRF token, and a
   // second page that repeats both so deduplication can be asserted.
   response.setHeader('content-security-policy', "default-src 'self' 'unsafe-inline'");
@@ -56,7 +57,7 @@ after(async () => {
     new Promise((resolve) => scanner.close(resolve)),
     ipv6Available ? new Promise((resolve) => ipv6Target.close(resolve)) : Promise.resolve(),
   ]);
-  await fs.rm(process.env.SENTINEL_DATA_DIR, { recursive: true, force: true });
+  await fs.rm(process.env.ARGUS_DATA_DIR, { recursive: true, force: true });
 });
 
 async function waitForScan(id) {
@@ -96,7 +97,7 @@ test('targets outside the allowlist are refused with the host named', async () =
   assert.equal(response.status, 400);
   const { error } = await response.json();
   assert.match(error, /"localhost"/);
-  assert.match(error, /SENTINEL_ALLOWED_TARGETS/);
+  assert.match(error, /ARGUS_ALLOWED_TARGETS/);
 });
 
 test('a passive scan completes with observed evidence', async () => {
@@ -109,10 +110,19 @@ test('a passive scan completes with observed evidence', async () => {
   const titles = job.result.findings.map((finding) => finding.title);
   assert.ok(titles.includes('CSP allows inline scripts'), 'expected the weak CSP to be reported');
   assert.ok(titles.includes('robots.txt names sensitive paths'), 'expected the robots disclosure to be reported');
+  assert.ok(titles.includes('Operating system details are exposed in the Server header'), 'expected the exposed OS detail to be reported');
+  assert.ok(titles.includes('Cross-Origin-Opener-Policy is not declared'), 'expected the missing COOP header to be reported');
+  assert.ok(titles.includes('Cache-Control is not declared'), 'expected the missing caching policy to be reported');
+  assert.ok(job.result.technologies.some((technology) => technology.name === 'Operating system'), 'expected the OS detail in the technology list');
   assert.equal(titles.filter((title) => title === 'POST form has no observable CSRF token').length, 1, 'the same form gap must be reported once across routes');
   assert.equal(job.result.summary.routes >= 2, true);
   assert.ok(job.result.posture.score < 100);
   assert.ok(['A', 'B', 'C', 'D'].includes(job.result.posture.grade));
+
+  // AI is on-demand: no model call per scan, and both AI surfaces degrade cleanly without a key.
+  assert.equal(job.result.ai.status, 'not-configured');
+  assert.equal((await fetch(`${scannerUrl}/api/ai/ask`, { method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify({ question: 'why?' }) })).status, 501);
+  assert.equal((await fetch(`${scannerUrl}/api/ai/analyze/${id}`, { method: 'POST', headers: { authorization } })).status, 501);
 
   const history = await (await fetch(`${scannerUrl}/api/scans`, { headers: { authorization } })).json();
   assert.ok(history.scans.some((scan) => scan.id === id));

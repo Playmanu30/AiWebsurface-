@@ -1,6 +1,6 @@
 # Beginner deployment guide
 
-This walks you from "nothing installed" to "Sentinel Surface running on a server with HTTPS". It assumes no prior Node.js or Linux experience. Copy the blocks exactly; each one states what success looks like.
+This walks you from "nothing installed" to "Argus running on a server with HTTPS". It assumes no prior Node.js or Linux experience. Copy the blocks exactly; each one states what success looks like.
 
 If you only want to try it on your own computer, do **Part 1** and stop there.
 
@@ -52,7 +52,7 @@ Success: a `node_modules` folder appears and the command ends with something lik
 npm run dev
 ```
 
-Success: two lines, `Local: http://localhost:5173/` and `Sentinel scanner API listening on http://127.0.0.1:8787`.
+Success: two lines, `Local: http://localhost:5173/` and `Argus scanner API listening on http://127.0.0.1:8787`.
 
 **Step 5. Open <http://localhost:5173>.** You should see the "See the surface. Close the gaps." dashboard.
 
@@ -60,7 +60,7 @@ To try a scan locally, scan your machine, not a random website:
 
 ```powershell
 $env:ALLOW_PRIVATE_TARGETS = "true"
-$env:SENTINEL_ALLOWED_TARGETS = "localhost,127.0.0.1,::1"
+$env:ARGUS_ALLOWED_TARGETS = "localhost,127.0.0.1,::1"
 npm run dev
 ```
 
@@ -68,22 +68,22 @@ Then enter `http://localhost:5173/` as the target, tick the authorization box, a
 
 ### Testing live websites
 
-The allowlist is optional in development. If you did not set `SENTINEL_ALLOWED_TARGETS`, any public host can already be scanned — just enter the URL and tick the authorization box.
+The allowlist is optional in development. If you did not set `ARGUS_ALLOWED_TARGETS`, any public host can already be scanned — just enter the URL and tick the authorization box.
 
 If a previous step exported an allowlist in this terminal, either remove it or widen it:
 
 ```powershell
-Remove-Item Env:SENTINEL_ALLOWED_TARGETS -ErrorAction SilentlyContinue   # PowerShell
+Remove-Item Env:ARGUS_ALLOWED_TARGETS -ErrorAction SilentlyContinue   # PowerShell
 ```
 
 ```bash
-unset SENTINEL_ALLOWED_TARGETS                                            # bash
+unset ARGUS_ALLOWED_TARGETS                                            # bash
 ```
 
 Or set it to `*` to disable the host restriction explicitly (it logs a warning at startup):
 
 ```powershell
-$env:SENTINEL_ALLOWED_TARGETS = "*"
+$env:ARGUS_ALLOWED_TARGETS = "*"
 npm run dev
 ```
 
@@ -118,9 +118,9 @@ Open `.env` and set at minimum:
 
 ```ini
 NODE_ENV=production
-SENTINEL_USER=operator
-SENTINEL_PASSWORD_HASH=<paste the hash from Part 4>
-SENTINEL_ALLOWED_TARGETS=example.com
+ARGUS_USER=operator
+ARGUS_PASSWORD_HASH=<paste the hash from Part 4>
+ARGUS_ALLOWED_TARGETS=example.com
 ```
 
 What the important settings mean:
@@ -128,10 +128,10 @@ What the important settings mean:
 | Setting | Meaning |
 | --- | --- |
 | `NODE_ENV=production` | Turns on the safety checks. The server refuses to start if credentials or the allowlist are missing. |
-| `SENTINEL_USER` / `SENTINEL_PASSWORD_HASH` | The login for the dashboard and API (the browser shows a normal login prompt). |
-| `SENTINEL_ALLOWED_TARGETS` | Which hostnames may be scanned. `example.com` also allows `app.example.com`. Comma-separate several. |
+| `ARGUS_USER` / `ARGUS_PASSWORD_HASH` | The login for the dashboard and API (the browser shows a normal login prompt). |
+| `ARGUS_ALLOWED_TARGETS` | Which hostnames may be scanned. `example.com` also allows `app.example.com`. Comma-separate several. |
 | `HOST` / `PORT` | Where the app listens. Default `127.0.0.1:8787`. Leave `HOST` as-is when a proxy is on the same machine. |
-| `SENTINEL_DATA_DIR` | Where scan history and the audit log are written. Default `./data`. |
+| `ARGUS_DATA_DIR` | Where scan history and the audit log are written. Default `./data`. |
 | `TRUST_PROXY` | Set to `1` when nginx/Caddy is in front, so rate limits see real client IPs. |
 | `ALLOW_PRIVATE_TARGETS` | Must stay unset/`false` in production. |
 
@@ -154,7 +154,7 @@ $secret | node scripts/hash-password.mjs
 read -rs secret && printf '%s' "$secret" | node scripts/hash-password.mjs
 ```
 
-Success: one line starting with `scrypt$`. Paste it into `.env` as `SENTINEL_PASSWORD_HASH`, and leave `SENTINEL_PASSWORD` empty. Use a long, unique password (20+ characters) from a password manager.
+Success: one line starting with `scrypt$`. Paste it into `.env` as `ARGUS_PASSWORD_HASH`, and leave `ARGUS_PASSWORD` empty. Use a long, unique password (20+ characters) from a password manager.
 
 > Keep `.env` readable only by the service user: `chmod 600 .env` on Linux.
 
@@ -194,45 +194,45 @@ Stop with `Ctrl+C`.
 
 ## Part 6 — Run it permanently on a Linux server
 
-Assume the app lives in `/opt/sentinel` and runs as a user called `sentinel`.
+Assume the app lives in `/opt/argus` and runs as a user called `argus`.
 
 **Step 1. Install Node and copy the project.**
 
 ```bash
 sudo apt update && sudo apt install -y nodejs npm git
-sudo useradd --system --home /opt/sentinel --shell /usr/sbin/nologin sentinel || true
-sudo mkdir -p /opt/sentinel && sudo chown sentinel:sentinel /opt/sentinel
+sudo useradd --system --home /opt/argus --shell /usr/sbin/nologin argus || true
+sudo mkdir -p /opt/argus && sudo chown argus:argus /opt/argus
 ```
 
-Copy the project files into `/opt/sentinel`, then:
+Copy the project files into `/opt/argus`, then:
 
 ```bash
-cd /opt/sentinel
-sudo -u sentinel npm ci
-sudo -u sentinel npm run build
-sudo -u sentinel npm prune --omit=dev
+cd /opt/argus
+sudo -u argus npm ci
+sudo -u argus npm run build
+sudo -u argus npm prune --omit=dev
 ```
 
-**Step 2. Create `/opt/sentinel/.env`** as in Part 3, then:
+**Step 2. Create `/opt/argus/.env`** as in Part 3, then:
 
 ```bash
-sudo chown sentinel:sentinel /opt/sentinel/.env
-sudo chmod 600 /opt/sentinel/.env
+sudo chown argus:argus /opt/argus/.env
+sudo chmod 600 /opt/argus/.env
 ```
 
-**Step 3. Create the service** at `/etc/systemd/system/sentinel.service`:
+**Step 3. Create the service** at `/etc/systemd/system/argus.service`:
 
 ```ini
 [Unit]
-Description=Sentinel Surface
+Description=Argus
 After=network-online.target
 
 [Service]
 Type=simple
-User=sentinel
-Group=sentinel
-WorkingDirectory=/opt/sentinel
-ExecStart=/usr/bin/node --env-file=/opt/sentinel/.env /opt/sentinel/server/index.js
+User=argus
+Group=argus
+WorkingDirectory=/opt/argus
+ExecStart=/usr/bin/node --env-file=/opt/argus/.env /opt/argus/server/index.js
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
@@ -248,8 +248,8 @@ If `which node` prints something other than `/usr/bin/node` (for example an `nvm
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now sentinel
-sudo systemctl status sentinel
+sudo systemctl enable --now argus
+sudo systemctl status argus
 ```
 
 Success: `active (running)`.
@@ -257,7 +257,7 @@ Success: `active (running)`.
 **Step 5. Read the logs.**
 
 ```bash
-sudo journalctl -u sentinel -f
+sudo journalctl -u argus -f
 ```
 
 You should see the same startup lines as Part 5.
@@ -269,11 +269,11 @@ Use Task Scheduler:
 1. **Create Task** → trigger **At startup**.
 2. Action **Start a program**:
    - Program: `C:\Program Files\nodejs\node.exe`
-   - Arguments: `--env-file=C:\sentinel\.env server\index.js`
-   - Start in: `C:\sentinel`
+   - Arguments: `--env-file=C:\argus\.env server\index.js`
+   - Start in: `C:\argus`
 3. Run it as a dedicated account and tick **Run whether user is logged on or not**.
 
-Alternatively install PM2 (`npm i -g pm2`), run `pm2 start server/index.js --name sentinel --node-args="--env-file=.env"`, then `pm2 save`; automatic start on Windows needs additional tooling or a scheduled task calling `pm2 resurrect`.
+Alternatively install PM2 (`npm i -g pm2`), run `pm2 start server/index.js --name argus --node-args="--env-file=.env"`, then `pm2 save`; automatic start on Windows needs additional tooling or a scheduled task calling `pm2 resurrect`.
 
 ---
 
@@ -287,21 +287,21 @@ The Node process speaks plain HTTP. Let nginx terminate TLS. Point a DNS `A`/`AA
 sudo apt install -y nginx certbot python3-certbot-nginx
 ```
 
-**Step 2. Create `/etc/nginx/sites-available/sentinel`:**
+**Step 2. Create `/etc/nginx/sites-available/argus`:**
 
 ```nginx
 server {
     listen 80;
-    server_name sentinel.example.com;
+    server_name argus.example.com;
     return 301 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl http2;
-    server_name sentinel.example.com;
+    server_name argus.example.com;
 
-    ssl_certificate     /etc/letsencrypt/live/sentinel.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/sentinel.example.com/privkey.pem;
+    ssl_certificate     /etc/letsencrypt/live/argus.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/argus.example.com/privkey.pem;
 
     client_max_body_size 1m;
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -321,9 +321,9 @@ server {
 **Step 3. Enable it and get a certificate.**
 
 ```bash
-sudo ln -s /etc/nginx/sites-available/sentinel /etc/nginx/sites-enabled/sentinel
+sudo ln -s /etc/nginx/sites-available/argus /etc/nginx/sites-enabled/argus
 sudo nginx -t && sudo systemctl reload nginx
-sudo certbot --nginx -d sentinel.example.com
+sudo certbot --nginx -d argus.example.com
 ```
 
 **Step 4. Tell the app it is behind a proxy.** Add to `.env`:
@@ -332,14 +332,14 @@ sudo certbot --nginx -d sentinel.example.com
 TRUST_PROXY=1
 ```
 
-Then `sudo systemctl restart sentinel`.
+Then `sudo systemctl restart argus`.
 
-Success: `https://sentinel.example.com` shows the login prompt with a valid padlock.
+Success: `https://argus.example.com` shows the login prompt with a valid padlock.
 
 **Caddy alternative** (automatic certificates, much shorter config):
 
 ```
-sentinel.example.com {
+argus.example.com {
     reverse_proxy 127.0.0.1:8787
 }
 ```
@@ -350,14 +350,14 @@ Still set `TRUST_PROXY=1` and restart the service.
 
 ## Part 8 — Allowlist your domains
 
-`SENTINEL_ALLOWED_TARGETS` is the list of hosts the scanner may touch. Examples:
+`ARGUS_ALLOWED_TARGETS` is the list of hosts the scanner may touch. Examples:
 
 ```ini
 # one domain and all of its subdomains
-SENTINEL_ALLOWED_TARGETS=example.com
+ARGUS_ALLOWED_TARGETS=example.com
 
 # several, including a staging host and a direct IP
-SENTINEL_ALLOWED_TARGETS=example.com,staging.example.com,203.0.113.10
+ARGUS_ALLOWED_TARGETS=example.com,staging.example.com,203.0.113.10
 ```
 
 Rules:
@@ -374,7 +374,7 @@ Rules:
 
 **Logs**
 
-- App: `sudo journalctl -u sentinel -f`
+- App: `sudo journalctl -u argus -f`
 - Audit trail (who scanned what, when): `data/audit.log`, one JSON object per line.
 - Proxy: `/var/log/nginx/access.log` and `error.log`.
 
@@ -383,14 +383,14 @@ Rules:
 **Updating**
 
 ```bash
-cd /opt/sentinel
-sudo -u sentinel npm ci
-sudo -u sentinel npm run build
-sudo -u sentinel npm prune --omit=dev
-sudo systemctl restart sentinel
+cd /opt/argus
+sudo -u argus npm ci
+sudo -u argus npm run build
+sudo -u argus npm prune --omit=dev
+sudo systemctl restart argus
 ```
 
-**Changing the password** — generate a new hash, replace `SENTINEL_PASSWORD_HASH`, restart. There are no sessions to invalidate.
+**Changing the password** — generate a new hash, replace `ARGUS_PASSWORD_HASH`, restart. There are no sessions to invalidate.
 
 **Changing the port** — set `PORT` in `.env`, restart, and update `proxy_pass` in nginx.
 
@@ -402,16 +402,16 @@ sudo systemctl restart sentinel
 | --- | --- | --- |
 | `EADDRINUSE` on start | Something already uses the port | `sudo ss -ltnp \| grep 8787` (Linux) or `netstat -ano \| findstr :8787` (Windows) |
 | `Refusing to start in production without ...` | `.env` missing values, or not loaded | Pass `--env-file=.env`; check Part 3 |
-| `Set SENTINEL_PASSWORD or SENTINEL_PASSWORD_HASH ...` | User set without a secret | Fill one of the two |
+| `Set ARGUS_PASSWORD or ARGUS_PASSWORD_HASH ...` | User set without a secret | Fill one of the two |
 | Browser keeps asking for the password | Wrong credentials, or a hash generated from a different password | Regenerate the hash and restart |
-| `400 Target host "..." is outside the configured allowlist` | Host not covered by `SENTINEL_ALLOWED_TARGETS` | Add the apex domain (or use `*` in development), restart |
+| `400 Target host "..." is outside the configured allowlist` | Host not covered by `ARGUS_ALLOWED_TARGETS` | Add the apex domain (or use `*` in development), restart |
 | `400 Private, loopback, and link-local targets are blocked` | Scanning a local/private address | Only for local testing: `ALLOW_PRIVATE_TARGETS=true` |
 | `403 Explicit authorization is required` | The authorization checkbox was not ticked (API: `authorized: true`) | Tick it; this is intentional |
-| `429` when starting a scan | Rate limit (`SENTINEL_SCAN_LIMIT`) or concurrency cap (`MAX_CONCURRENT_SCANS`) | Wait, or raise the limit |
-| `Another Sentinel Surface process (pid N) is already using ...` | Two copies share one data directory | Stop the other process |
+| `429` when starting a scan | Rate limit (`ARGUS_SCAN_LIMIT`) or concurrency cap (`MAX_CONCURRENT_SCANS`) | Wait, or raise the limit |
+| `Another Argus process (pid N) is already using ...` | Two copies share one data directory | Stop the other process |
 | Blank page or `Cannot GET /` | `dist/` missing or stale | `npm run build` |
 | Fonts look like a default serif/sans | `public/fonts` was not copied (old build) | Rebuild, then restart |
-| `502 Bad Gateway` from nginx | App not running, or `HOST`/`PORT` mismatch | `systemctl status sentinel`, check `.env` |
+| `502 Bad Gateway` from nginx | App not running, or `HOST`/`PORT` mismatch | `systemctl status argus`, check `.env` |
 | Scan fails with `connect ECONNREFUSED` | Target is down, or resolves only to IPv6/IPv4 the scanner cannot reach | Check the target from the server with `curl` |
 | `Too many redirects` | More than three redirects on the entry URL | Scan the final URL instead |
 
@@ -420,8 +420,8 @@ sudo systemctl restart sentinel
 ## Security checklist
 
 - [ ] `NODE_ENV=production` and the server starts without warnings.
-- [ ] `SENTINEL_PASSWORD_HASH` is set; `SENTINEL_PASSWORD` is empty.
-- [ ] `SENTINEL_ALLOWED_TARGETS` lists only hosts you own.
+- [ ] `ARGUS_PASSWORD_HASH` is set; `ARGUS_PASSWORD` is empty.
+- [ ] `ARGUS_ALLOWED_TARGETS` lists only hosts you own.
 - [ ] `ALLOW_PRIVATE_TARGETS` is not enabled.
 - [ ] HTTPS works and `TRUST_PROXY=1` is set (so the app can add HSTS).
 - [ ] Port 8787 is not reachable from the internet (only the proxy is).

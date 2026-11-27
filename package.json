@@ -1,5 +1,5 @@
 {
-  "name": "sentinel-surface",
+  "name": "argus",
   "private": true,
   "version": "1.1.0",
   "type": "module",
@@ -7,10 +7,10 @@
     "node": ">=20.11"
   },
   "scripts": {
-    "dev": "concurrently \"node server/index.js\" \"vite\"",
+    "dev": "concurrently \"node --env-file-if-exists=.env server/index.js\" \"vite\"",
     "build": "vite build",
     "preview": "vite preview",
-    "start": "node server/index.js",
+    "start": "node --env-file-if-exists=.env server/index.js",
     "hash-password": "node scripts/hash-password.mjs",
     "test": "node --test server/"
   },

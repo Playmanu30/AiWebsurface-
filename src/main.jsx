@@ -59,6 +59,7 @@ const navItems = [
   { id: 'intel', label: 'Version intelligence', icon: Search },
   { id: 'findings', label: 'Findings', icon: ShieldAlert },
   { id: 'reports', label: 'Reports', icon: FileBarChart },
+  { id: 'assistant', label: 'Assistant', icon: BrainCircuit },
 ];
 
 function App() {
@@ -79,6 +80,10 @@ function App() {
   const [showProfile, setShowProfile] = useState(false);
   const [showScanPanel, setShowScanPanel] = useState(false);
   const [toast, setToast] = useState('');
+  const [chatMessages, setChatMessages] = useState([]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
 
   const filteredFindings = useMemo(
     () => severityFilter === 'All severities' ? findings : findings.filter((finding) => finding.severity === severityFilter),
@@ -169,24 +174,60 @@ function App() {
     setScanProgress(0);
     setStageIndex(0);
     setScanError('');
+    setScanResult(null);
+    setFindings([]);
+    setSelectedFinding(null);
   };
 
-  const generateReport = () => {
-    if (!scanResult) {
+  const generateReport = (scan = scanResult) => {
+    if (!scan) {
       setToast('Run a real scan before exporting a report.');
       return;
     }
-    const report = { product: 'Sentinel Surface', ...scanResult };
+    const report = { product: 'Argus', ...scan };
     const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
     const href = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = href;
-    link.download = `sentinel-report-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = `argus-report-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(link);
     link.click();
     link.remove();
     URL.revokeObjectURL(href);
     setToast('Report package downloaded.');
+  };
+
+  const askAssistant = async (question) => {
+    const text = String(question || '').trim();
+    if (!text || chatBusy) return;
+    setChatBusy(true);
+    setChatInput('');
+    setChatMessages((prev) => [...prev, { role: 'user', text }]);
+    try {
+      const response = await fetch('/api/ai/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: text }) });
+      const data = await readApiJson(response);
+      if (!response.ok) throw new Error(data.error || 'The assistant could not answer.');
+      setChatMessages((prev) => [...prev, { role: 'assistant', text: data.answer }]);
+    } catch (error) {
+      setChatMessages((prev) => [...prev, { role: 'assistant', text: error.message, error: true }]);
+    } finally {
+      setChatBusy(false);
+    }
+  };
+
+  const analyzeAi = async () => {
+    if (!scanResult?.id || aiBusy) return;
+    setAiBusy(true);
+    try {
+      const response = await fetch(`/api/ai/analyze/${scanResult.id}`, { method: 'POST' });
+      const data = await readApiJson(response);
+      if (!response.ok) throw new Error(data.error || 'AI analysis failed.');
+      setScanResult((prev) => (prev ? { ...prev, ai: data.ai } : prev));
+    } catch (error) {
+      setToast(error.message);
+    } finally {
+      setAiBusy(false);
+    }
   };
 
   const showView = (view) => {
@@ -200,7 +241,7 @@ function App() {
         <div className="brand-lockup">
           <div className="brand-mark"><Shield size={17} strokeWidth={2.4} /></div>
           <div>
-            <div className="brand-name">sentinel</div>
+            <div className="brand-name">argus</div>
             <div className="brand-subtitle">surface / v1.1.0</div>
           </div>
         </div>
@@ -231,9 +272,9 @@ function App() {
 
         <div className="sidebar-section-label workspace-label">Workspace</div>
         <nav className="nav-list">
-          <button className="nav-item" onClick={() => setToast('Asset inventory is populated from completed scans.')}><Globe2 size={17} /><span>Assets</span></button>
-          <button className="nav-item" onClick={() => setToast('Policy checks are executed against each live target.')}><BookOpen size={17} /><span>Policy library</span></button>
-          <button className="nav-item" onClick={() => setToast('Configure the scanner with environment variables and your deployment settings.')}><Settings2 size={17} /><span>Settings</span></button>
+          <button className={`nav-item ${activeView === 'assets' ? 'active' : ''}`} onClick={() => showView('assets')}><Globe2 size={17} /><span>Assets</span></button>
+          <button className={`nav-item ${activeView === 'policy' ? 'active' : ''}`} onClick={() => showView('policy')}><BookOpen size={17} /><span>Policy library</span></button>
+          <button className={`nav-item ${activeView === 'settings' ? 'active' : ''}`} onClick={() => showView('settings')}><Settings2 size={17} /><span>Settings</span></button>
         </nav>
 
         <div className="sidebar-spacer" />
@@ -255,7 +296,7 @@ function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={13} /><strong>{activeView === 'overview' ? 'Overview' : navItems.find((item) => item.id === activeView)?.label}</strong></div>
+          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={13} /><strong>{activeView === 'overview' ? 'Overview' : navItems.find((item) => item.id === activeView)?.label || { assets: 'Assets', policy: 'Policy library', settings: 'Settings' }[activeView]}</strong></div>
           <div className="topbar-actions">
             <div className="live-status"><span className="status-dot" />All systems operational</div>
             <button className="icon-button" aria-label="Notifications" onClick={() => setToast('No new alerts. You are up to date.')}><Bell size={18} /><span className="notification-dot" /></button>
@@ -311,10 +352,17 @@ function App() {
               selectedFinding={selectedFinding}
               setSelectedFinding={setSelectedFinding}
               generateReport={generateReport}
+              ai={scanResult?.ai}
+              onAnalyze={analyzeAi}
+              aiBusy={aiBusy}
             />
           )}
           {activeView === 'intel' && <ThreatIntelView scanResult={scanResult} setShowScanPanel={setShowScanPanel} setToast={setToast} />}
-          {activeView === 'reports' && <ReportsView generateReport={generateReport} setToast={setToast} scanResult={scanResult} scanHistory={scanHistory} />}
+          {activeView === 'reports' && <ReportsView generateReport={generateReport} setToast={setToast} scanResult={scanResult} scanHistory={scanHistory} onAnalyze={analyzeAi} aiBusy={aiBusy} />}
+          {activeView === 'assistant' && <AssistantView messages={chatMessages} input={chatInput} setInput={setChatInput} busy={chatBusy} onAsk={askAssistant} scanResult={scanResult} />}
+          {activeView === 'assets' && <AssetsView scanHistory={scanHistory} />}
+          {activeView === 'policy' && <PolicyView />}
+          {activeView === 'settings' && <SettingsView />}
         </div>
       </main>
 
@@ -331,7 +379,7 @@ function App() {
         />
       )}
       {selectedFinding && (
-        <FindingDrawer finding={selectedFinding} onClose={() => setSelectedFinding(null)} />
+        <FindingDrawer finding={selectedFinding} ai={scanResult?.ai} onClose={() => setSelectedFinding(null)} />
       )}
       {toast && <div className="toast"><BadgeCheck size={17} /><span>{toast}</span><button onClick={() => setToast('')} aria-label="Dismiss notification"><X size={14} /></button></div>}
     </div>
@@ -401,7 +449,7 @@ function OverviewView({ target, setTarget, authorized, setAuthorized, scanMode, 
         <div className="finding-table"><div className="table-head"><span>Finding</span><span>Severity</span><span>Asset</span><span>Detected</span><span /></div>{findings.slice(0, 3).map((finding) => <button className="finding-row" key={finding.id} onClick={() => setSelectedFinding(finding)}><span className="finding-title"><span className={`severity-pip ${finding.severity.toLowerCase()}`} /><strong>{finding.title}</strong><small>{finding.id} · {finding.category}</small></span><span><SeverityBadge severity={finding.severity} /></span><span className="asset-cell"><Globe2 size={13} />{finding.host}</span><span className="detected-cell">{scanResult ? formatTime(scanResult.scannedAt) : '—'}</span><ChevronRight size={16} /></button>)}{!findings.length && <div className="empty-state"><ClipboardCheck size={22} /><strong>No findings yet</strong><span>Run a real scan to populate this queue with observed signals.</span></div>}</div>
       </section>
 
-      <section className="bottom-note intro-reveal delay-three"><Zap size={16} /><p><strong>Sentinel note</strong> Keep the signal clean. Every result is evidence-backed, scoped to the target, and paired with a practical remediation path.</p><button onClick={generateReport}>Export snapshot <Download size={14} /></button></section>
+      <section className="bottom-note intro-reveal delay-three"><Zap size={16} /><p><strong>Argus note</strong> Keep the signal clean. Every result is evidence-backed, scoped to the target, and paired with a practical remediation path.</p><button onClick={() => generateReport()}>Export snapshot <Download size={14} /></button></section>
     </>
   );
 }
@@ -410,12 +458,24 @@ function ReconView({ target, scanState, scanProgress, stageIndex, scanMode, star
   const summary = scanResult?.summary;
   const routes = scanResult?.routes || [];
   const services = scanResult?.services || [];
+  const [diff, setDiff] = useState(null);
+  useEffect(() => {
+    if (!scanResult?.id) { setDiff(null); return undefined; }
+    let active = true;
+    fetch(`/api/scans/${scanResult.id}/diff`)
+      .then(async (response) => {
+        const data = await response.json();
+        if (active) setDiff(response.ok ? data : null);
+      })
+      .catch(() => { if (active) setDiff(null); });
+    return () => { active = false; };
+  }, [scanResult?.id]);
   const subdomains = scanResult?.subdomains || { discovered: [], note: '' };
   return (
     <>
-      <PageTitle eyebrow="reconnaissance / live target map" title="Read the surface before you touch it." description="The result below is fetched from the target you supplied. Sentinel follows a bounded depth-2 same-origin crawl, checks certificate-transparency subdomains, and probes fixed web ports without authentication or exploit payloads." action={<button className="run-button" onClick={() => setShowScanPanel(true)}><Plus size={16} /> New scan</button>} />
+      <PageTitle eyebrow="reconnaissance / live target map" title="Read the surface before you touch it." description="The result below is fetched from the target you supplied. Argus follows a bounded depth-2 same-origin crawl, checks certificate-transparency subdomains, and probes fixed web ports without authentication or exploit payloads." action={<button className="run-button" onClick={() => setShowScanPanel(true)}><Plus size={16} /> New scan</button>} />
       <div className="recon-target-bar"><div className="target-summary"><div className="site-favicon"><Globe2 size={18} /></div><div><span className="micro-label">current target</span><strong>{target || 'No target selected'}</strong></div><span className="target-badge"><span className={`status-dot ${scanResult ? '' : 'pending-dot'}`} /> {scanResult ? 'scanned' : 'not scanned'}</span></div><div className="recon-actions">{scanState === 'scanning' ? <span className="scanning-label"><RefreshCw className="spin" size={15} /> {scanProgress}% mapping</span> : scanResult ? <span className="last-scan-label"><Clock3 size={14} /> {formatTime(scanResult.scannedAt)}</span> : <span className="last-scan-label"><Clock3 size={14} /> Awaiting first scan</span>}{scanState === 'complete' && <button className="outline-button" onClick={resetScan}><RefreshCw size={14} /> Reset</button>}</div></div>
-      {scanState === 'scanning' ? <section className="recon-scanning panel"><ScanProgress progress={scanProgress} stageIndex={stageIndex} large /><div className="scanning-log"><div className="log-header"><TerminalSquare size={15} /> live scan log <span>authorized {scanMode === 'active' ? 'controlled active' : 'passive'} mode</span></div><div className="log-lines"><div><span>live</span> fetching {target || 'target'}</div><div><span>live</span> crawling same-origin pages to bounded depth</div><div><span>live</span> inspecting headers, cookies, forms, scripts, and TLS posture</div><div className="log-active"><span>live</span> checking expanded fixed web service ports <i /></div></div></div></section> : scanState === 'error' ? <section className="recon-scanning panel scan-error-block"><AlertTriangle size={22} /><strong>Scan could not be completed</strong><p>{scanError}</p><button className="primary-cta" onClick={() => setShowScanPanel(true)}><RefreshCw size={15} /> Try again</button></section> : scanResult ? <><section className="recon-overview-grid"><div className="panel recon-score-card"><div className="panel-title-row"><span>Observed surface score</span><Info size={14} /></div><div className="big-score">{scanResult.posture.score}<span>/100</span></div><div className="score-bar"><i style={{ width: `${scanResult.posture.score}%` }} /></div><p>{summary.findings ? `${summary.findings} evidence-backed signals were observed across the live response surface.` : 'No findings were observed by the configured checks.'}</p><div className="score-breakdown"><span><i className="green-dot" /> Routes <strong>{summary.routes}</strong></span><span><i className="blue-dot" /> Services <strong>{summary.services}</strong></span><span><i className="amber-dot" /> Findings <strong>{summary.findings}</strong></span></div></div><div className="panel exposure-card"><div className="panel-title-row"><span>Observed exposure</span><span className="panel-meta">live result</span></div><div className="exposure-stats"><div><strong>{summary.routes}</strong><span>mapped routes</span></div><div><strong>{summary.linkedRoutes}</strong><span>discovered links</span></div><div><strong>{summary.subdomains}</strong><span>subdomains found</span></div></div><div className="route-strip"><span className="route-label">route sample</span>{routes.slice(0, 7).map((route) => <code key={`${route.path}-${route.status}`}>{route.path}</code>)}</div></div></section><section className="panel services-panel"><PanelHeader title="Reachable web services" meta="12 fixed probes · no auth" icon={Network} /><div className="service-table"><div className="table-head"><span>Port</span><span>Service</span><span>Observed response</span><span>Disposition</span><span /></div>{services.map((item) => <div className="service-row" key={item.port}><span className="port-number">{item.port}</span><span className="service-name"><span className={`service-status ${item.status !== 'reachable' ? 'closed' : ''}`} />{item.service}</span><span className="service-version">{item.status === 'reachable' ? `${item.statusCode} ${item.server || 'no server header'}` : 'No HTTP response'}</span><span><span className={`disposition ${item.status !== 'reachable' ? 'closed' : ''}`}>{item.status}</span></span><ChevronRight size={15} /></div>)}</div></section><section className="panel services-panel"><PanelHeader title="Subdomains observed" meta={`${subdomains.discovered.length} names`} icon={Globe2} /><div className="subdomain-list">{subdomains.discovered.length ? subdomains.discovered.map((item) => <div className="subdomain-row" key={item.host}><span className={`service-status ${item.status === 'reachable' ? '' : 'closed'}`} /><strong>{item.host}</strong><span>{item.status}{item.statusCode ? ` · ${item.statusCode}` : ''}</span></div>) : <div className="empty-state"><Globe2 size={20} /><strong>No certificate-transparency subdomains found</strong><span>{subdomains.note}</span></div>}</div></section><section className="panel services-panel"><PanelHeader title="Technologies observed" meta={`${scanResult.technologies.length} signatures`} icon={Code2} /><div className="technology-list">{scanResult.technologies.length ? scanResult.technologies.map((technology) => <div className="technology-row" key={`${technology.name}-${technology.evidence}`}><strong>{technology.name}</strong><span>{technology.evidence}</span></div>) : <div className="empty-state"><Fingerprint size={20} /><strong>No public technology signatures detected</strong><span>That is a result, not a guess.</span></div>}</div></section></> : <section className="recon-scanning panel empty-recon"><Radar size={25} /><strong>No live result yet</strong><p>Start a scan to populate this view from the active target.</p><button className="primary-cta" onClick={() => setShowScanPanel(true)}><Play size={15} fill="currentColor" /> Start a scan</button></section>}
+      {scanState === 'scanning' ? <section className="recon-scanning panel"><ScanProgress progress={scanProgress} stageIndex={stageIndex} large /><div className="scanning-log"><div className="log-header"><TerminalSquare size={15} /> live scan log <span>authorized {scanMode === 'active' ? 'controlled active' : 'passive'} mode</span></div><div className="log-lines"><div><span>live</span> fetching {target || 'target'}</div><div><span>live</span> crawling same-origin pages to bounded depth</div><div><span>live</span> inspecting headers, cookies, forms, scripts, and TLS posture</div><div className="log-active"><span>live</span> checking expanded fixed web service ports <i /></div></div></div></section> : scanState === 'error' ? <section className="recon-scanning panel scan-error-block"><AlertTriangle size={22} /><strong>Scan could not be completed</strong><p>{scanError}</p><button className="primary-cta" onClick={() => setShowScanPanel(true)}><RefreshCw size={15} /> Try again</button></section> : scanResult ? <><section className="recon-overview-grid"><div className="panel recon-score-card"><div className="panel-title-row"><span>Observed surface score</span><Info size={14} /></div><div className="big-score">{scanResult.posture.score}<span>/100</span></div><div className="score-bar"><i style={{ width: `${scanResult.posture.score}%` }} /></div><p>{summary.findings ? `${summary.findings} evidence-backed signals were observed across the live response surface.` : 'No findings were observed by the configured checks.'}</p><div className="score-breakdown"><span><i className="green-dot" /> Routes <strong>{summary.routes}</strong></span><span><i className="blue-dot" /> Services <strong>{summary.services}</strong></span><span><i className="amber-dot" /> Findings <strong>{summary.findings}</strong></span></div></div><div className="panel exposure-card"><div className="panel-title-row"><span>Observed exposure</span><span className="panel-meta">live result</span></div><div className="exposure-stats"><div><strong>{summary.routes}</strong><span>mapped routes</span></div><div><strong>{summary.linkedRoutes}</strong><span>discovered links</span></div><div><strong>{summary.subdomains}</strong><span>subdomains found</span></div></div><div className="route-strip"><span className="route-label">route sample</span>{routes.slice(0, 7).map((route) => <code key={`${route.path}-${route.status}`}>{route.path}</code>)}</div></div></section>{diff && <section className="panel diff-panel"><div className="panel-title-row"><span><Activity size={14} /> Change since previous scan</span><span className="panel-meta">{formatTime(diff.comparedTo.scannedAt)} → {formatTime(diff.current.scannedAt)}</span></div><div className="diff-summary"><span className={`diff-score ${diff.scoreDelta >= 0 ? 'up' : 'down'}`}>{diff.scoreDelta >= 0 ? '+' : ''}{diff.scoreDelta}</span><span>score {diff.comparedTo.score} → {diff.current.score}</span><strong>{diff.added.length} new</strong><strong>{diff.removed.length} resolved</strong></div>{(diff.added.length || diff.removed.length) ? <div className="diff-lists">{diff.added.slice(0, 5).map((f) => <div className="diff-item added" key={f.id}><strong>{f.title}</strong><span>{f.severity} · new</span></div>)}{diff.removed.slice(0, 5).map((f) => <div className="diff-item removed" key={f.id}><strong>{f.title}</strong><span>resolved</span></div>)}</div> : <p className="ai-note">No finding changed between the two scans.</p>}</section>}<section className="panel services-panel"><PanelHeader title="Reachable web services" meta="12 fixed probes · no auth" icon={Network} /><div className="service-table"><div className="table-head"><span>Port</span><span>Service</span><span>Observed response</span><span>Disposition</span><span /></div>{services.map((item) => <div className="service-row" key={item.port}><span className="port-number">{item.port}</span><span className="service-name"><span className={`service-status ${item.status !== 'reachable' ? 'closed' : ''}`} />{item.service}</span><span className="service-version">{item.status === 'reachable' ? `${item.statusCode} ${item.server || 'no server header'}` : 'No HTTP response'}</span><span><span className={`disposition ${item.status !== 'reachable' ? 'closed' : ''}`}>{item.status}</span></span><ChevronRight size={15} /></div>)}</div></section><section className="panel services-panel"><PanelHeader title="Subdomains observed" meta={`${subdomains.discovered.length} names`} icon={Globe2} /><div className="subdomain-list">{subdomains.discovered.length ? subdomains.discovered.map((item) => <div className="subdomain-row" key={item.host}><span className={`service-status ${item.status === 'reachable' ? '' : 'closed'}`} /><strong>{item.host}</strong><span>{item.status}{item.statusCode ? ` · ${item.statusCode}` : ''}</span></div>) : <div className="empty-state"><Globe2 size={20} /><strong>{subdomains.queried ? 'No certificate-transparency subdomains found' : 'No certificate-transparency subdomains returned'}</strong><span>{subdomains.note}</span></div>}</div></section><section className="panel services-panel"><PanelHeader title="Technologies observed" meta={`${scanResult.technologies.length} signatures`} icon={Code2} /><div className="technology-list">{scanResult.technologies.length ? scanResult.technologies.map((technology) => <div className="technology-row" key={`${technology.name}-${technology.evidence}`}><strong>{technology.name}</strong><span>{technology.evidence}</span></div>) : <div className="empty-state"><Fingerprint size={20} /><strong>No public technology signatures detected</strong><span>That is a result, not a guess.</span></div>}</div></section></> : <section className="recon-scanning panel empty-recon"><Radar size={25} /><strong>No live result yet</strong><p>Start a scan to populate this view from the active target.</p><button className="primary-cta" onClick={() => setShowScanPanel(true)}><Play size={15} fill="currentColor" /> Start a scan</button></section>}
       {scanResult?.mode === 'active' && <section className="panel active-check-panel"><PanelHeader title="Controlled active validation" meta={`${scanResult.activeChecks?.requests?.length || 0} requests`} icon={Zap} /><div className="active-check-summary"><div><strong>{scanResult.activeChecks?.requests?.length || 0}</strong><span>safe requests issued</span></div><div><strong>{scanResult.activeChecks?.findings?.length || 0}</strong><span>active signals</span></div><div><strong>0</strong><span>payloads sent</span></div></div><div className="active-request-list">{(scanResult.activeChecks?.requests || []).slice(0, 8).map((request, index) => <div key={`${request.method}-${request.path}-${index}`}><span className="active-method">{request.method}</span><code>{request.path}</code><span className={request.status === 'unreachable' ? 'request-failed' : 'request-ok'}>{request.status}</span></div>)}</div></section>}
       <div className="recon-footnote"><LockKeyhole size={15} /><span>Authorization boundary: <strong>{scanResult?.mode === 'active' ? 'controlled active mode' : 'passive checks only'}</strong>. Active mode is limited to GET, HEAD, and OPTIONS on the supplied origin; no authentication, brute force, destructive methods, or exploit payloads.</span><button onClick={() => setToast('The scanner enforces a fixed active request budget and records each safe request in the report.')}>View methodology <ArrowUpRight size={14} /></button></div>
     </>
@@ -432,41 +492,144 @@ function ThreatIntelView({ scanResult, setShowScanPanel, setToast }) {
         <section className="intel-overview-grid"><div className="panel server-signature-card"><div className="panel-title-row"><span>Observed server signature</span><Fingerprint size={14} /></div><div className="server-signature"><div className="server-signal-icon"><Server size={21} /></div><div><span className="micro-label">live response header</span><strong>{intelligence?.observedServer ? `${intelligence.observedServer.product}${intelligence.observedServer.version ? ` ${intelligence.observedServer.version}` : ''}` : 'No Server header observed'}</strong><small>{intelligence?.observedServer?.raw || 'The origin did not disclose a server banner.'}</small></div></div><div className="signature-confidence"><span><i className={`legend-dot ${intelligence?.observedServer?.version ? 'amber-dot' : 'blue-dot'}`} /> {intelligence?.observedServer?.version ? 'Version exposed' : 'Version not exposed'}</span><span>source: HTTP response</span></div></div><div className="panel intel-score-card"><div className="panel-title-row"><span>Advisory status</span><span className={`intel-status ${intelligence?.status === 'matches-found' ? 'warning' : 'ready'}`}>{intelligence?.status === 'matches-found' ? 'Review required' : intelligence?.status === 'needs-api-key' ? 'Needs setup' : 'Checked'}</span></div><div className="intel-number">{intelligence?.advisoryCount || 0}<span>references</span></div><p>{intelligence?.status === 'matches-found' ? 'Public database references matched the observed product/version string. Confirm the exact installed build before treating a match as applicable.' : intelligence?.status === 'version-not-exposed' ? 'No version-level comparison was possible because the target hid its server version.' : 'No matching public references were returned by the configured sources.'}</p><div className="intel-note"><LockKeyhole size={14} /> References are metadata only. No exploit code is fetched or executed.</div></div></section>
         <section className="panel source-panel"><PanelHeader title="Advisory sources" meta={`${intelligence?.sources?.length || 0} sources`} icon={Globe2} /><div className="source-grid">{(intelligence?.sources || []).map((source) => <div className="source-card" key={source.name}><div className="source-card-top"><div className="source-logo">{source.name === 'VulDB' ? 'V' : 'E'}</div><div><strong>{source.name}</strong><span>{source.status.replaceAll('-', ' ')}</span></div><a href={source.url} target="_blank" rel="noreferrer" aria-label={`Open ${source.name}`}><ExternalLink size={14} /></a></div><p>{source.note}</p>{source.query && <code>query: {source.query}</code>}<div className="source-card-footer"><span><i className={`source-dot ${source.matches.length ? 'has-matches' : ''}`} /> {source.matches.length} match{source.matches.length === 1 ? '' : 'es'}</span><a href={source.url} target="_blank" rel="noreferrer">Open source <ArrowUpRight size={12} /></a></div></div>)}</div></section>
         <section className="panel advisory-panel"><PanelHeader title="Active vulnerability references" meta={`${matches.length} returned`} icon={ShieldAlert} />{matches.length ? <div className="advisory-list">{matches.map((match) => <div className="advisory-row" key={`${match.source}-${match.id}-${match.title}`}><div className="advisory-marker"><AlertTriangle size={15} /></div><div className="advisory-copy"><strong>{match.title}</strong><span>{match.source}{formatCves(match.cve)}{match.published ? ` · published ${match.published}` : match.advisoryDate ? ` · advisory ${match.advisoryDate}` : ''}</span></div><div className="advisory-risk">{match.risk || match.type || 'reference'} </div><a className="advisory-link" href={match.url} target="_blank" rel="noreferrer">View record <ExternalLink size={13} /></a></div>)}</div> : <div className="intel-no-matches"><BadgeCheck size={20} /><strong>No public version matches returned</strong><span>This means no match was returned for the observed signature. It is not a guarantee that the software is vulnerability-free.</span></div>}</section>
-        <section className="intel-remediation"><Wrench size={17} /><div><span className="micro-label">recommended next step</span><strong>{intelligence?.fix}</strong><p>Confirm the exact server build from deployment inventory, review the linked advisory record, apply the vendor-supported patch or upgrade, and run Sentinel again to verify the banner and controls.</p></div><button className="text-button" onClick={() => setToast('Version match guidance is intentionally conservative: confirm the build internally before patching production.')}>Why this matters <Info size={14} /></button></section>
+        <section className="intel-remediation"><Wrench size={17} /><div><span className="micro-label">recommended next step</span><strong>{intelligence?.fix}</strong><p>Confirm the exact server build from deployment inventory, review the linked advisory record, apply the vendor-supported patch or upgrade, and run Argus again to verify the banner and controls.</p></div><button className="text-button" onClick={() => setToast('Version match guidance is intentionally conservative: confirm the build internally before patching production.')}>Why this matters <Info size={14} /></button></section>
       </>}
     </>
   );
 }
 
-function FindingsView({ findings, allFindings, severityFilter, setSeverityFilter, selectedFinding, setSelectedFinding, generateReport }) {
+function FindingsView({ findings, allFindings, severityFilter, setSeverityFilter, selectedFinding, setSelectedFinding, generateReport, ai, onAnalyze, aiBusy }) {
   const count = (severity) => allFindings.filter((finding) => finding.severity === severity).length;
+  const reviewById = new Map((ai?.review || []).map((r) => [r.id, r]));
+  const triage = ai?.triage || [];
   return (
     <>
-      <PageTitle eyebrow="findings / triage queue" title="Signals that deserve a closer look." description="Evidence-backed findings sorted by impact. Open a signal to see what was observed and how to close it." action={<button className="outline-button" onClick={generateReport}><Download size={15} /> Export report</button>} />
+      <PageTitle eyebrow="findings / triage queue" title="Signals that deserve a closer look." description="Evidence-backed findings sorted by impact. Open a signal to see what was observed and how to close it." action={<button className="outline-button" onClick={() => generateReport()}><Download size={15} /> Export report</button>} />
+      {ai && <section className="panel ai-panel"><div className="panel-title-row"><span><Sparkles size={14} /> AI triage</span><span className="panel-meta">{ai.status === 'ok' ? 'advisory · observed evidence only' : ai.status}</span></div>{ai.summary && <p className="ai-summary">{ai.summary}</p>}{triage.length > 0 && <div className="ai-triage">{triage.map((t) => <div className="ai-triage-row" key={t.id}><span className={`ai-priority ${t.priority}`}>{t.priority}</span><strong>{t.id}</strong><span className="ai-why">{t.why}</span><span className="ai-fix">{t.fix}</span></div>)}</div>}<p className="ai-note">{ai.note}</p><button className="outline-button" onClick={onAnalyze} disabled={aiBusy}>{aiBusy ? 'Analyzing…' : ai.status === 'ok' ? 'Re-run AI analysis' : 'Analyze with AI'}</button></section>}
       <div className="findings-toolbar"><div className="finding-summary"><strong>{allFindings.length}</strong><span>{allFindings.length === 1 ? 'observed finding' : 'observed findings'}</span><span className="summary-divider" /><span><i className="severity-pip high" /> {count('High')} high</span><span><i className="severity-pip medium" /> {count('Medium')} medium</span><span><i className="severity-pip low" /> {count('Low')} low</span></div><div className="toolbar-actions"><div className="filter-select"><SlidersHorizontal size={14} /><select value={severityFilter} onChange={(event) => setSeverityFilter(event.target.value)}><option>All severities</option><option>High</option><option>Medium</option><option>Low</option></select><ChevronDown size={14} /></div><button className="icon-button" aria-label="Search findings"><Search size={16} /></button></div></div>
-      <section className="findings-layout"><div className="panel full-findings-panel"><div className="table-head"><span>Finding</span><span>Severity</span><span>Score</span><span>Asset / path</span><span>Technique</span><span /></div>{findings.map((finding) => <button className={`full-finding-row ${selectedFinding?.id === finding.id ? 'selected' : ''}`} key={finding.id} onClick={() => setSelectedFinding(finding)}><span className="finding-title"><span className={`severity-pip ${finding.severity.toLowerCase()}`} /><strong>{finding.title}</strong><small>{finding.id} · observed by live scan</small></span><SeverityBadge severity={finding.severity} /><span className="numeric-score">{finding.score.toFixed(1)}</span><span className="path-cell"><strong>{finding.host}</strong><small>{finding.path}</small></span><span className="technique-cell">{finding.technique}</span><ChevronRight size={16} /></button>)}{findings.length === 0 && <div className="empty-state"><ClipboardCheck size={22} /><strong>{allFindings.length ? 'Nothing matches this filter' : 'No findings from a live scan yet'}</strong><span>{allFindings.length ? 'Try another severity to see the observed queue.' : 'Run a target scan to populate evidence-backed findings.'}</span></div>}</div><aside className="finding-guide panel"><div className="guide-icon"><BrainCircuit size={19} /></div><span className="micro-label">safe triage guide</span><h3>Validate the signal,<br />then make the fix.</h3><p>Each finding keeps the observed evidence close to remediation. Validation guidance is intentionally non-destructive and does not generate exploit payloads.</p><div className="guide-steps"><span><i>01</i> Confirm the evidence</span><span><i>02</i> Patch the control</span><span><i>03</i> Re-scan the surface</span></div></aside></section>
+      <section className="findings-layout"><div className="panel full-findings-panel"><div className="table-head"><span>Finding</span><span>Severity</span><span>Score</span><span>Asset / path</span><span>Technique</span><span /></div>{findings.map((finding) => <button className={`full-finding-row ${selectedFinding?.id === finding.id ? 'selected' : ''}`} key={finding.id} onClick={() => setSelectedFinding(finding)}><span className="finding-title"><span className={`severity-pip ${finding.severity.toLowerCase()}`} /><strong>{finding.title}</strong><small>{finding.id} · observed by live scan</small>{reviewById.get(finding.id)?.likelyFalsePositive && <small className="fp-flag">likely false positive</small>}</span><SeverityBadge severity={finding.severity} /><span className="numeric-score">{finding.score.toFixed(1)}</span><span className="path-cell"><strong>{finding.host}</strong><small>{finding.path}</small></span><span className="technique-cell">{finding.technique}</span><ChevronRight size={16} /></button>)}{findings.length === 0 && <div className="empty-state"><ClipboardCheck size={22} /><strong>{allFindings.length ? 'Nothing matches this filter' : 'No findings from a live scan yet'}</strong><span>{allFindings.length ? 'Try another severity to see the observed queue.' : 'Run a target scan to populate evidence-backed findings.'}</span></div>}</div><aside className="finding-guide panel"><div className="guide-icon"><BrainCircuit size={19} /></div><span className="micro-label">safe triage guide</span><h3>Validate the signal,<br />then make the fix.</h3><p>Each finding keeps the observed evidence close to remediation. Validation guidance is intentionally non-destructive and does not generate exploit payloads.</p><div className="guide-steps"><span><i>01</i> Confirm the evidence</span><span><i>02</i> Patch the control</span><span><i>03</i> Re-scan the surface</span></div></aside></section>
       {selectedFinding && <div className="selected-finding-note"><span>Selected</span><strong>{selectedFinding.id}</strong><span>{selectedFinding.title}</span><button onClick={() => setSelectedFinding(null)}><X size={14} /></button></div>}
     </>
   );
 }
 
-function ReportsView({ generateReport, setToast, scanResult, scanHistory }) {
+function ReportsView({ generateReport, setToast, scanResult, scanHistory, onAnalyze, aiBusy }) {
   const hasResult = Boolean(scanResult);
   return (
     <>
-      <PageTitle eyebrow="reports / evidence packages" title="Make the signal shareable." description="Generate a compact record of scope, evidence, severity, and remediation from the live scan result currently loaded in this workspace." action={<button className="run-button" disabled={!hasResult} onClick={generateReport}><Download size={16} /> Generate report</button>} />
-      {hasResult ? <section className="report-hero panel"><div className="report-hero-copy"><div className="report-file-icon"><FileText size={25} /></div><span className="micro-label">latest live evidence package</span><h2>{new URL(scanResult.target).host} surface review</h2><p>Authorized passive reconnaissance of <strong>{scanResult.target}</strong>, including {scanResult.summary.routes} mapped routes, {scanResult.summary.services} reachable web services, and response policy inspection.</p><div className="report-meta"><span><Clock3 size={14} /> {formatTime(scanResult.scannedAt)}</span><span><Shield size={14} /> {scanResult.methodology.mode}</span><span><FileBarChart size={14} /> {scanResult.summary.findings} findings</span></div><div className="report-actions"><button className="primary-cta" onClick={generateReport}><Download size={16} /> Download JSON package</button><button className="text-button" onClick={() => setToast('The JSON package contains the observed routes, services, headers-derived findings, technologies, and methodology.') }><Info size={15} /> Package contents</button></div></div><div className="report-preview"><div className="preview-top"><span>SS</span><span>LIVE / {scanResult.id.slice(0, 6).toUpperCase()}</span></div><div className="preview-rule" /><div className="preview-title">surface<br /><em>review</em></div><div className="preview-footer"><span>{new URL(scanResult.target).host}</span><strong>{scanResult.posture.score}<span>/100</span></strong></div></div></section> : <section className="report-hero panel empty-report"><div className="report-hero-copy"><div className="report-file-icon"><FileText size={25} /></div><span className="micro-label">no live package</span><h2>Run a scan before exporting.</h2><p>Reports are generated only from observed target data. No seeded or sample findings are included.</p></div></section>}
-      <section className="report-history panel"><PanelHeader title="Report history" meta={`${scanHistory.length} packages`} icon={FileBarChart} /><div className="history-row header"><span>Package</span><span>Scope</span><span>Created</span><span>Status</span><span /></div>{scanHistory.length ? scanHistory.map((report) => <div className="history-row" key={report.id}><span className="report-name"><span className="mini-doc"><FileText size={14} /></span><strong>{new URL(report.target).host} surface review</strong></span><span>{report.findings} findings · {report.mode || 'passive'} · grade {report.posture?.grade || '—'}</span><span>{formatTime(report.scannedAt)}</span><span><span className="report-status">{report.state}</span></span><button className="icon-button subtle" onClick={generateReport} aria-label={`Download report for ${report.target}`}><Download size={15} /></button></div>) : <div className="empty-state"><FileText size={20} /><strong>No report history</strong><span>Completed scans will appear here.</span></div>}</section>
+      <PageTitle eyebrow="reports / evidence packages" title="Make the signal shareable." description="Generate a compact record of scope, evidence, severity, and remediation from the live scan result currently loaded in this workspace." action={<button className="run-button" disabled={!hasResult} onClick={() => generateReport()}><Download size={16} /> Generate report</button>} />
+      {scanResult?.ai && <section className="panel ai-panel"><div className="panel-title-row"><span><Sparkles size={14} /> Executive summary</span><span className="panel-meta">{scanResult.ai.status === 'ok' ? 'AI-generated · advisory' : scanResult.ai.status}</span></div>{scanResult.ai.summary ? <p className="ai-summary">{scanResult.ai.summary}</p> : <p className="ai-note">{scanResult.ai.note}</p>}<button className="outline-button" onClick={onAnalyze} disabled={aiBusy}>{aiBusy ? 'Analyzing…' : scanResult.ai.status === 'ok' ? 'Re-run AI analysis' : 'Analyze with AI'}</button></section>}
+      {hasResult ? <section className="report-hero panel"><div className="report-hero-copy"><div className="report-file-icon"><FileText size={25} /></div><span className="micro-label">latest live evidence package</span><h2>{new URL(scanResult.target).host} surface review</h2><p>Authorized passive reconnaissance of <strong>{scanResult.target}</strong>, including {scanResult.summary.routes} mapped routes, {scanResult.summary.services} reachable web services, and response policy inspection.</p><div className="report-meta"><span><Clock3 size={14} /> {formatTime(scanResult.scannedAt)}</span><span><Shield size={14} /> {scanResult.methodology.mode}</span><span><FileBarChart size={14} /> {scanResult.summary.findings} findings</span></div><div className="report-actions"><button className="primary-cta" onClick={() => generateReport()}><Download size={16} /> Download JSON package</button><button className="text-button" onClick={() => setToast('The JSON package contains the observed routes, services, headers-derived findings, technologies, and methodology.') }><Info size={15} /> Package contents</button></div></div><div className="report-preview"><div className="preview-top"><span>A</span><span>LIVE / {scanResult.id.slice(0, 6).toUpperCase()}</span></div><div className="preview-rule" /><div className="preview-title">surface<br /><em>review</em></div><div className="preview-footer"><span>{new URL(scanResult.target).host}</span><strong>{scanResult.posture.score}<span>/100</span></strong></div></div></section> : <section className="report-hero panel empty-report"><div className="report-hero-copy"><div className="report-file-icon"><FileText size={25} /></div><span className="micro-label">no live package</span><h2>Run a scan before exporting.</h2><p>Reports are generated only from observed target data. No seeded or sample findings are included.</p></div></section>}
+      <section className="report-history panel"><PanelHeader title="Report history" meta={`${scanHistory.length} packages`} icon={FileBarChart} /><div className="history-row header"><span>Package</span><span>Scope</span><span>Created</span><span>Status</span><span /></div>{scanHistory.length ? scanHistory.map((report) => <div className="history-row" key={report.id}><span className="report-name"><span className="mini-doc"><FileText size={14} /></span><strong>{new URL(report.target).host} surface review</strong></span><span>{report.findings} findings · {report.mode || 'passive'} · grade {report.posture?.grade || '—'}</span><span>{formatTime(report.scannedAt)}</span><span><span className="report-status">{report.state}</span></span><button className="icon-button subtle" onClick={() => generateReport(report.result)} aria-label={`Download report for ${report.target}`}><Download size={15} /></button></div>) : <div className="empty-state"><FileText size={20} /><strong>No report history</strong><span>Completed scans will appear here.</span></div>}</section>
     </>
   );
 }
 
 function ScanPanel({ target, setTarget, authorized, setAuthorized, scanMode, setScanMode, onStart, onClose }) {
-  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="scan-modal" role="dialog" aria-modal="true" aria-labelledby="scan-modal-title"><button className="modal-close" onClick={onClose} aria-label="Close scan panel"><X size={18} /></button><div className="modal-icon"><Radar size={20} /></div><span className="micro-label">new reconnaissance run</span><h2 id="scan-modal-title">Map a web surface.</h2><p>Use a domain you own or have explicit permission to assess. Sentinel never attempts authentication or exploit payloads.</p><label className="modal-field"><span>Target URL</span><div><Globe2 size={16} /><input autoFocus value={target} onChange={(event) => setTarget(event.target.value)} placeholder="https://your-domain.com" /></div></label><label className="modal-authorization"><input type="checkbox" checked={authorized} onChange={(event) => setAuthorized(event.target.checked)} /><span className="custom-checkbox">{authorized && <Check size={13} />}</span><span>I have authorization to scan this target.</span></label><div className="modal-mode-picker"><span className="micro-label">validation mode</span><button className={scanMode === 'passive' ? 'selected' : ''} onClick={() => setScanMode('passive')}><Shield size={14} /><strong>Passive reconnaissance</strong><small>GET only, headers, crawl, and fixed web-port checks</small></button><button className={scanMode === 'active' ? 'selected active' : ''} onClick={() => setScanMode('active')}><Zap size={14} /><strong>Controlled active validation</strong><small>GET / HEAD / OPTIONS only, bounded to same-origin routes</small></button></div><div className={`modal-active-warning ${scanMode === 'active' ? 'visible' : ''}`}><AlertTriangle size={14} /><span>Active mode sends additional safe requests. Use only with written authorization. No auth, brute force, destructive methods, or exploit payloads.</span></div><div className="modal-scope"><span><LockKeyhole size={14} /> scope</span><span>Public web routes</span><span>Headers + cookies</span><span>{scanMode === 'active' ? 'Bounded active checks' : 'Passive components'}</span></div><button className="primary-cta modal-submit" disabled={!authorized || !target.trim()} onClick={onStart}><Play size={16} fill="currentColor" /> Start {scanMode === 'active' ? 'active validation' : 'safe scan'}</button></section></div>;
+  return <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="scan-modal" role="dialog" aria-modal="true" aria-labelledby="scan-modal-title"><button className="modal-close" onClick={onClose} aria-label="Close scan panel"><X size={18} /></button><div className="modal-icon"><Radar size={20} /></div><span className="micro-label">new reconnaissance run</span><h2 id="scan-modal-title">Map a web surface.</h2><p>Use a domain you own or have explicit permission to assess. Argus never attempts authentication or exploit payloads.</p><label className="modal-field"><span>Target URL</span><div><Globe2 size={16} /><input autoFocus value={target} onChange={(event) => setTarget(event.target.value)} placeholder="https://your-domain.com" /></div></label><label className="modal-authorization"><input type="checkbox" checked={authorized} onChange={(event) => setAuthorized(event.target.checked)} /><span className="custom-checkbox">{authorized && <Check size={13} />}</span><span>I have authorization to scan this target.</span></label><div className="modal-mode-picker"><span className="micro-label">validation mode</span><button className={scanMode === 'passive' ? 'selected' : ''} onClick={() => setScanMode('passive')}><Shield size={14} /><strong>Passive reconnaissance</strong><small>GET only, headers, crawl, and fixed web-port checks</small></button><button className={scanMode === 'active' ? 'selected active' : ''} onClick={() => setScanMode('active')}><Zap size={14} /><strong>Controlled active validation</strong><small>GET / HEAD / OPTIONS only, bounded to same-origin routes</small></button></div><div className={`modal-active-warning ${scanMode === 'active' ? 'visible' : ''}`}><AlertTriangle size={14} /><span>Active mode sends additional safe requests. Use only with written authorization. No auth, brute force, destructive methods, or exploit payloads.</span></div><div className="modal-scope"><span><LockKeyhole size={14} /> scope</span><span>Public web routes</span><span>Headers + cookies</span><span>{scanMode === 'active' ? 'Bounded active checks' : 'Passive components'}</span></div><button className="primary-cta modal-submit" disabled={!authorized || !target.trim()} onClick={onStart}><Play size={16} fill="currentColor" /> Start {scanMode === 'active' ? 'active validation' : 'safe scan'}</button></section></div>;
 }
 
-function FindingDrawer({ finding, onClose }) {
-  return <div className="drawer-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><aside className="finding-drawer" role="dialog" aria-modal="true"><div className="drawer-top"><span className={`severity-label ${finding.severity.toLowerCase()}`}><span className={`severity-pip ${finding.severity.toLowerCase()}`} />{finding.severity} severity</span><button className="icon-button" onClick={onClose} aria-label="Close finding"><X size={18} /></button></div><span className="micro-label">{finding.id} · {finding.category}</span><h2>{finding.title}</h2><p className="drawer-summary">{finding.summary}</p><div className="drawer-section"><span className="drawer-label"><Fingerprint size={14} /> evidence observed</span><code>{finding.evidence}</code></div><div className="drawer-section"><span className="drawer-label"><Code2 size={14} /> suggested validation track</span><div className="validation-card"><strong>{finding.technique}</strong><span>Confirm the condition in a controlled staging environment using the recorded evidence. Do not send exploit payloads to production.</span></div></div><div className="drawer-section"><span className="drawer-label"><Wrench size={14} /> recommended fix</span><p>{finding.fix}</p></div><div className="drawer-footer"><span><Globe2 size={14} /> {finding.host}{finding.path}</span><button className="primary-cta" onClick={onClose}><Check size={15} /> Mark understood</button></div></aside></div>;
+function FindingDrawer({ finding, ai, onClose }) {
+  const triage = (ai?.triage || []).find((t) => t.id === finding.id);
+  const review = (ai?.review || []).find((r) => r.id === finding.id);
+  return <div className="drawer-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><aside className="finding-drawer" role="dialog" aria-modal="true"><div className="drawer-top"><span className={`severity-label ${finding.severity.toLowerCase()}`}><span className={`severity-pip ${finding.severity.toLowerCase()}`} />{finding.severity} severity</span><button className="icon-button" onClick={onClose} aria-label="Close finding"><X size={18} /></button></div><span className="micro-label">{finding.id} · {finding.category}</span><h2>{finding.title}</h2><p className="drawer-summary">{finding.summary}</p><div className="drawer-section"><span className="drawer-label"><Fingerprint size={14} /> evidence observed</span><code>{finding.evidence}</code></div><div className="drawer-section"><span className="drawer-label"><Code2 size={14} /> suggested validation track</span><div className="validation-card"><strong>{finding.technique}</strong><span>Confirm the condition in a controlled staging environment using the recorded evidence. Do not send exploit payloads to production.</span></div></div><div className="drawer-section"><span className="drawer-label"><Wrench size={14} /> recommended fix</span><p>{finding.fix}</p></div>{(triage || review) && <div className="drawer-section"><span className="drawer-label"><Sparkles size={14} /> AI guidance</span>{triage && <div className="validation-card"><strong>Priority: {triage.priority}</strong><span>{triage.why}</span></div>}{triage?.fix && <p>{triage.fix}</p>}{review?.likelyFalsePositive && <p className="fp-flag">Likely false positive: {review.note}</p>}</div>}<div className="drawer-footer"><span><Globe2 size={14} /> {finding.host}{finding.path}</span><button className="primary-cta" onClick={onClose}><Check size={15} /> Mark understood</button></div></aside></div>;
+}
+
+function AssistantView({ messages, input, setInput, busy, onAsk, scanResult }) {
+  return (
+    <>
+      <PageTitle eyebrow="assistant / scan analyst" title="Ask about what was observed." description="The assistant answers from the live scan result only — it will not invent findings or speculate beyond the evidence. Set ARGUS_AI_API_KEY to enable it." />
+      <section className="panel ai-panel chat-panel">
+        <div className="panel-title-row"><span><BrainCircuit size={14} /> Scan assistant</span><span className="panel-meta">{scanResult ? new URL(scanResult.target).host : 'no scan loaded'}</span></div>
+        <div className="chat-log">
+          {messages.length === 0 && <div className="empty-state"><BrainCircuit size={20} /><strong>No questions yet</strong><span>Ask something like “what should I fix first?” or “why is this High?”</span></div>}
+          {messages.map((m, i) => <div key={i} className={`chat-msg ${m.role} ${m.error ? 'error' : ''}`}><span className="chat-role">{m.role === 'user' ? 'you' : 'assistant'}</span><p>{m.text}</p></div>)}
+        </div>
+        <form className="chat-input" onSubmit={(e) => { e.preventDefault(); onAsk(input); }}>
+          <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Ask about the scan result…" disabled={busy} />
+          <button type="submit" className="primary-cta" disabled={busy || !input.trim()}>{busy ? 'Thinking…' : 'Ask'}</button>
+        </form>
+      </section>
+    </>
+  );
+}
+
+function AssetsView({ scanHistory }) {
+  const assets = scanHistory.map((entry) => {
+    const r = entry.result || {};
+    let host = entry.target;
+    try { host = new URL(entry.target).host; } catch { /* keep raw */ }
+    return {
+      host,
+      routes: (r.routes || []).length,
+      services: (r.services || []).filter((s) => s.status === 'reachable').length,
+      technologies: (r.technologies || []).map((t) => t.name),
+      scannedAt: entry.scannedAt,
+    };
+  });
+  return (
+    <>
+      <PageTitle eyebrow="assets / web inventory" title="What the scans have seen." description="Every asset observed across completed scans: hosts, mapped routes, reachable services, and the technologies detected on them." />
+      <section className="panel assets-panel">
+        <div className="panel-title-row"><span><Globe2 size={14} /> Observed assets</span><span className="panel-meta">{assets.length} {assets.length === 1 ? 'host' : 'hosts'}</span></div>
+        {assets.length ? <div className="asset-table"><div className="asset-row asset-head"><span>Host</span><span>Routes</span><span>Services</span><span>Technologies</span><span>Scanned</span></div>{assets.map((a) => <div className="asset-row" key={a.host + a.scannedAt}><strong>{a.host}</strong><span>{a.routes}</span><span>{a.services}</span><span className="asset-tech">{a.technologies.join(', ') || '—'}</span><span>{formatTime(a.scannedAt)}</span></div>)}</div>
+        : <div className="empty-state"><Globe2 size={20} /><strong>No assets yet</strong><span>Run a scan to populate the asset inventory.</span></div>}
+      </section>
+    </>
+  );
+}
+
+function PolicyView() {
+  const policies = [
+    { name: 'Transport security', checks: 'HTTP-to-HTTPS redirect, TLS certificate expiry, and mixed-content references.' },
+    { name: 'Security headers', checks: 'HSTS, Content-Security-Policy, X-Frame-Options, Referrer-Policy, Permissions-Policy, X-Content-Type-Options.' },
+    { name: 'Session security', checks: 'Cookie Secure/HttpOnly/SameSite attributes and __Host-/__Secure- prefix rules.' },
+    { name: 'Browser policy', checks: 'CSP inline/eval allowances, wildcard script sources, object-src and base-uri coverage.' },
+    { name: 'Information exposure', checks: 'Server and runtime version banners, source-map references, robots.txt disclosures.' },
+    { name: 'Request integrity', checks: 'Observable CSRF tokens on POST forms and password form actions over HTTP.' },
+    { name: 'Cross-origin policy', checks: 'CORS origin reflection and Subresource Integrity on external scripts.' },
+    { name: 'HTTP method policy', checks: 'TRACE advertisement and OPTIONS Allow headers.' },
+  ];
+  return (
+    <>
+      <PageTitle eyebrow="policy library / control reference" title="What Argus checks." description="The passive control families the scanner evaluates on every authorized target. Every finding maps back to one of these." />
+      <section className="panel policy-panel">
+        <div className="panel-title-row"><span><BookOpen size={14} /> Control families</span><span className="panel-meta">{policies.length} families</span></div>
+        <div className="policy-list">{policies.map((p) => <div className="policy-row" key={p.name}><strong>{p.name}</strong><span>{p.checks}</span></div>)}</div>
+      </section>
+    </>
+  );
+}
+
+function SettingsView() {
+  const [config, setConfig] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    fetch('/api/config').then((r) => r.json()).then((d) => active && setConfig(d)).catch((e) => active && setError(e.message));
+    return () => { active = false; };
+  }, []);
+  return (
+    <>
+      <PageTitle eyebrow="settings / runtime configuration" title="How this instance runs." description="A read-only view of the effective configuration. Change values in .env and restart the app to apply." />
+      <section className="panel settings-panel">
+        <div className="panel-title-row"><span><Settings2 size={14} /> Effective configuration</span><span className="panel-meta">{config?.isProduction ? 'production' : 'development'}</span></div>
+        {error && <p className="ai-note">{error}</p>}
+        {!config && !error && <p className="ai-note">Loading…</p>}
+        {config && <div className="settings-grid">
+          <div><span>Listen</span><strong>{config.host}:{config.port}</strong></div>
+          <div><span>Target allowlist</span><strong>{config.allowedTargets.join(', ') || 'any public host'}</strong></div>
+          <div><span>Private targets</span><strong>{config.allowPrivateTargets ? 'allowed (testing)' : 'blocked'}</strong></div>
+          <div><span>AI assistant</span><strong>{config.ai.enabled ? `on · ${config.ai.model}` : 'off'}</strong></div>
+          <div><span>Scan limit</span><strong>{config.limits.scanPer10Min} / 10 min</strong></div>
+          <div><span>API limit</span><strong>{config.limits.apiPerMin} / min</strong></div>
+          <div><span>Concurrent scans</span><strong>{config.limits.maxConcurrentScans}</strong></div>
+          <div><span>Crawl budget</span><strong>{config.limits.maxCrawlRoutes} routes</strong></div>
+          <div><span>Data directory</span><strong>{config.dataDir}</strong></div>
+        </div>}
+      </section>
+    </>
+  );
 }
 
 function PageTitle({ eyebrow, title, description, action }) {
@@ -507,7 +670,7 @@ class ErrorBoundary extends React.Component {
     return (
       <div className="fatal-error">
         <div className="fatal-card">
-          <strong>Sentinel Surface hit an unexpected error.</strong>
+          <strong>Argus hit an unexpected error.</strong>
           <p>{this.state.error.message}</p>
           <button className="primary-cta" onClick={() => window.location.reload()}>Reload the dashboard</button>
         </div>

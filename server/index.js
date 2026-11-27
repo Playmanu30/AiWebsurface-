@@ -14,6 +14,10 @@ import {
   createSessionManager, 
   createReportGenerator,
   createOAuth2Helper,
+  extractServerSignature,
+  buildScanAnalysisPrompt,
+  buildChatPrompt,
+  parseScanAnalysis,
   isAllowedHost, 
   isPrivateAddress, 
   parseAllowlist, 
@@ -28,33 +32,36 @@ const port = Number(process.env.PORT || 8787);
 const host = process.env.HOST || '127.0.0.1';
 const isProduction = process.env.NODE_ENV === 'production';
 const allowPrivateTargets = process.env.ALLOW_PRIVATE_TARGETS === 'true';
-const authUser = process.env.SENTINEL_USER || '';
-const authPassword = process.env.SENTINEL_PASSWORD || '';
-const authHash = process.env.SENTINEL_PASSWORD_HASH || '';
+const authUser = process.env.ARGUS_USER || '';
+const authPassword = process.env.ARGUS_PASSWORD || '';
+const authHash = process.env.ARGUS_PASSWORD_HASH || '';
 const authCache = new Map();
 const authCacheTtl = 5 * 60_000;
-const allowedTargets = parseAllowlist(process.env.SENTINEL_ALLOWED_TARGETS);
+const allowedTargets = parseAllowlist(process.env.ARGUS_ALLOWED_TARGETS);
 const jobs = new Map();
 const openApiSpecs = new Map();
 const history = [];
 const maxHistory = 50;
 const workspaceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = path.join(workspaceRoot, 'dist');
-const dataDir = path.resolve(process.env.SENTINEL_DATA_DIR || path.join(workspaceRoot, 'data'));
+const dataDir = path.resolve(process.env.ARGUS_DATA_DIR || path.join(workspaceRoot, 'data'));
 const historyPath = path.join(dataDir, 'history.json');
-const auditPath = path.resolve(process.env.SENTINEL_AUDIT_LOG || path.join(dataDir, 'audit.log'));
+const auditPath = path.resolve(process.env.ARGUS_AUDIT_LOG || path.join(dataDir, 'audit.log'));
 const maxConcurrentScans = Math.max(1, Number(process.env.MAX_CONCURRENT_SCANS || 3));
-const scanLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: Math.max(1, Number(process.env.SENTINEL_SCAN_LIMIT || 10)) });
-const apiLimiter = createRateLimiter({ windowMs: 60_000, max: Math.max(1, Number(process.env.SENTINEL_API_LIMIT || 120)) });
+const scanLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: Math.max(1, Number(process.env.ARGUS_SCAN_LIMIT || 10)) });
+const apiLimiter = createRateLimiter({ windowMs: 60_000, max: Math.max(1, Number(process.env.ARGUS_API_LIMIT || 120)) });
 const authSessionManager = createSessionManager({ ttl: 3600 * 1000, maxSessions: 50 });
 const reportGenerator = createReportGenerator();
 const oauth2Helper = createOAuth2Helper();
-const userAgent = 'SentinelSurface/1.0 authorized-security-audit';
+const userAgent = 'Argus/1.0 authorized-security-audit';
 const maxBodyBytes = 1_500_000;
 const commonWebPorts = [80, 443, 3000, 5000, 8000, 8008, 8080, 8443, 8888, 9000, 9443, 10443];
 const maxCrawlRoutes = Math.min(80, Math.max(1, Number(process.env.MAX_CRAWL_ROUTES || 40)));
 const exploitDbCsvUrl = process.env.EXPLOITDB_CSV_URL || 'https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv';
 const exploitDbCache = { fetchedAt: 0, rows: [] };
+const aiApiKey = process.env.ARGUS_AI_API_KEY || '';
+const aiBaseUrl = (process.env.ARGUS_AI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+const aiModel = process.env.ARGUS_AI_MODEL || 'gpt-4o-mini';
 
 app.disable('x-powered-by');
 app.set('trust proxy', process.env.TRUST_PROXY || false);
@@ -72,7 +79,7 @@ app.use((request, response, next) => {
 });
 
 app.get('/api/health', (_request, response) => {
-  response.json({ ok: true, service: 'sentinel-surface-scanner', mode: 'authorized-passive' });
+  response.json({ ok: true, service: 'argus-scanner', mode: 'authorized-passive' });
 });
 
 app.use((request, response, next) => {
@@ -87,7 +94,7 @@ app.use(express.json({ limit: '32kb' }));
 app.use((request, response, next) => {
   if (!authUser) return next();
   if (authorize(request)) return next();
-  response.set('WWW-Authenticate', 'Basic realm="Sentinel Surface", charset="UTF-8"');
+  response.set('WWW-Authenticate', 'Basic realm="Argus", charset="UTF-8"');
   response.status(401).json({ error: 'Authentication required.' });
 });
 
@@ -205,6 +212,50 @@ app.get('/api/reports/json/:id', (request, response) => {
   response.json(reportGenerator.generateJson(scanResult));
 });
 
+// Ask the assistant about a scan result. Gated like every other AI surface.
+app.post('/api/ai/ask', async (request, response) => {
+  const question = String(request.body?.question || '').trim();
+  if (!question) return response.status(400).json({ error: 'Missing question.' });
+  if (!aiApiKey) return response.status(501).json({ error: 'AI assistant is off. Set ARGUS_AI_API_KEY in .env and restart the app.' });
+  const scanResult = request.body?.scanId ? findScanResult(request.body.scanId) : (history[0]?.result ?? null);
+  if (!scanResult) return response.status(404).json({ error: 'No completed scan to discuss. Run a scan first.' });
+  try {
+    response.json({ answer: await callAiModel(buildChatPrompt(scanResult, question)) });
+  } catch (error) {
+    response.status(502).json({ error: `AI assistant failed: ${error.message}` });
+  }
+});
+
+// Analyze a scan on demand so no model call happens per scan.
+app.post('/api/ai/analyze/:id', async (request, response) => {
+  if (!aiApiKey) return response.status(501).json({ error: 'AI is off. Set ARGUS_AI_API_KEY in .env and restart the app.' });
+  const scanResult = findScanResult(request.params.id);
+  if (!scanResult) return response.status(404).json({ error: 'Scan not found or not complete.' });
+  scanResult.ai = await analyzeScanWithAi(scanResult);
+  await saveHistory();
+  response.json({ ai: scanResult.ai });
+});
+
+// Compare a scan against the previous scan of the same target. Findings are
+// keyed the same way the report dedupes them, so a title change is not a change.
+app.get('/api/scans/:id/diff', (request, response) => {
+  const current = findScanResult(request.params.id);
+  if (!current) return response.status(404).json({ error: 'Scan not found or not complete.' });
+  const previousEntry = history.find((entry) => entry.target === current.target && entry.id !== request.params.id && entry.result);
+  if (!previousEntry) return response.status(404).json({ error: 'No earlier scan of this target to compare against.' });
+  const previous = previousEntry.result;
+  const key = (finding) => `${finding.title}|${finding.host}|${finding.technique}`;
+  const previousKeys = new Set(previous.findings.map(key));
+  const currentKeys = new Set(current.findings.map(key));
+  response.json({
+    comparedTo: { id: previous.id, scannedAt: previous.scannedAt, score: previous.posture.score },
+    current: { id: current.id, scannedAt: current.scannedAt, score: current.posture.score },
+    scoreDelta: current.posture.score - previous.posture.score,
+    added: current.findings.filter((finding) => !previousKeys.has(key(finding))),
+    removed: previous.findings.filter((finding) => !currentKeys.has(key(finding))),
+  });
+});
+
 // Audit log access.
 app.get('/api/audit', (request, response) => {
   fs.readFile(auditPath, 'utf8')
@@ -216,6 +267,20 @@ app.get('/api/audit', (request, response) => {
       });
     })
     .catch(error => response.status(500).json({ error: error.message }));
+});
+
+// Safe, non-secret configuration for the Settings view.
+app.get('/api/config', (_request, response) => {
+  response.json({
+    host,
+    port,
+    isProduction,
+    allowPrivateTargets,
+    allowedTargets,
+    ai: { enabled: Boolean(aiApiKey), model: aiApiKey ? aiModel : null, baseUrl: aiApiKey ? aiBaseUrl : null },
+    limits: { scanPer10Min: Number(process.env.ARGUS_SCAN_LIMIT || 10), apiPerMin: Number(process.env.ARGUS_API_LIMIT || 120), maxConcurrentScans, maxCrawlRoutes },
+    dataDir,
+  });
 });
 
 function authorize(request) {
@@ -326,23 +391,23 @@ app.use((error, _request, response, next) => {
 export { app };
 
 export async function start() {
-  if (authUser && !authPassword && !authHash) throw new Error('Set SENTINEL_PASSWORD or SENTINEL_PASSWORD_HASH when SENTINEL_USER is configured.');
-  if (!authUser && (authPassword || authHash)) throw new Error('SENTINEL_USER must be set when a password or hash is configured.');
+  if (authUser && !authPassword && !authHash) throw new Error('Set ARGUS_PASSWORD or ARGUS_PASSWORD_HASH when ARGUS_USER is configured.');
+  if (!authUser && (authPassword || authHash)) throw new Error('ARGUS_USER must be set when a password or hash is configured.');
   if (isProduction) {
     const missing = [];
-    if (!authUser || (!authPassword && !authHash)) missing.push('SENTINEL_USER and SENTINEL_PASSWORD or SENTINEL_PASSWORD_HASH');
-    if (!allowedTargets.length) missing.push('SENTINEL_ALLOWED_TARGETS');
+    if (!authUser || (!authPassword && !authHash)) missing.push('ARGUS_USER and ARGUS_PASSWORD or ARGUS_PASSWORD_HASH');
+    if (!allowedTargets.length) missing.push('ARGUS_ALLOWED_TARGETS');
     if (missing.length) throw new Error(`Refusing to start in production without ${missing.join(' and ')}.`);
   }
   await fs.mkdir(dataDir, { recursive: true });
   const releaseLock = await acquireLock(path.join(dataDir, 'instance.lock'));
   await loadHistory();
   const server = app.listen(port, host, () => {
-    console.log(`Sentinel scanner API listening on http://${host}:${port}`);
+    console.log(`Argus scanner API listening on http://${host}:${port}`);
     console.log(allowPrivateTargets ? 'Private targets are enabled for local testing.' : 'Private and loopback targets are blocked by default.');
     console.log(authUser ? `Basic authentication enabled for user "${authUser}"${authHash ? ' (hashed secret)' : ' (plaintext secret)'}.` : 'Authentication is disabled. Do not expose this API outside localhost.');
     console.log(allowedTargets.length ? `Target allowlist: ${allowedTargets.join(', ')}` : 'No target allowlist configured; any public host can be scanned.');
-    if (allowedTargets.includes('*')) console.warn('WARNING: SENTINEL_ALLOWED_TARGETS=* disables the host allowlist. Only scan hosts you are authorized to test.');
+    if (allowedTargets.includes('*')) console.warn('WARNING: ARGUS_ALLOWED_TARGETS=* disables the host allowlist. Only scan hosts you are authorized to test.');
     if (isProduction && allowPrivateTargets) console.warn('WARNING: ALLOW_PRIVATE_TARGETS is enabled in production.');
   });
   const pruner = setInterval(pruneJobs, 5 * 60_000);
@@ -366,7 +431,7 @@ async function acquireLock(lockPath) {
     if (error.code !== 'EEXIST') throw error;
     const existing = await fs.readFile(lockPath, 'utf8').then((text) => JSON.parse(text)).catch(() => ({}));
     if (existing.pid && isProcessAlive(existing.pid)) {
-      throw new Error(`Another Sentinel Surface process (pid ${existing.pid}) is already using ${dataDir}. Stop it or configure a different SENTINEL_DATA_DIR.`);
+      throw new Error(`Another Argus process (pid ${existing.pid}) is already using ${dataDir}. Stop it or configure a different ARGUS_DATA_DIR.`);
     }
     await fs.writeFile(lockPath, payload);
   }
@@ -387,7 +452,7 @@ function isProcessAlive(pid) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   start().catch((error) => {
-    console.error(`Sentinel Surface failed to start: ${error.message}`);
+    console.error(`Argus failed to start: ${error.message}`);
     process.exit(1);
   });
 }
@@ -414,6 +479,7 @@ async function runScan(job) {
   const findings = inspectSurface({ initial, html, origin, certificate: initial.certificate, robots });
   findings.push(...inspectPageContent({ html, origin }));
   for (const page of crawl.pages) findings.push(...inspectPageContent({ html: page.html, origin: new URL(page.url) }));
+  findings.push(...await inspectDnsPolicy(hostnameOf(origin)));
   const uniqueFindings = deduplicateFindings(findings);
   findings.length = 0;
   findings.push(...uniqueFindings);
@@ -460,11 +526,14 @@ async function runScan(job) {
     findings,
     methodology: {
       mode: job.mode === 'active' ? 'authorized-controlled-active' : 'authorized-passive',
-      checks: ['HTTP response metadata', 'security headers', 'cookie attributes', 'bounded same-origin depth-2 crawl', 'public form actions', 'TLS redirect posture', 'fixed common web port checks', 'certificate-transparency subdomain discovery', 'public technology signatures', 'server-version intelligence lookups', ...(job.mode === 'active' ? ['controlled HEAD, OPTIONS, and CORS preflight checks'] : [])],
+      checks: ['HTTP response metadata', 'security headers', 'cookie attributes', 'bounded same-origin depth-2 crawl', 'public form actions', 'TLS redirect posture', 'cross-origin isolation and caching headers', 'fixed common web port checks', 'certificate-transparency subdomain discovery', 'public technology signatures', 'DNS email-spoofing policy (SPF/DMARC)', 'server-version intelligence lookups', ...(job.mode === 'active' ? ['controlled HEAD, OPTIONS, and CORS preflight checks'] : [])],
       excluded: ['authentication attempts', 'brute force', 'exploit payloads', 'destructive requests', 'unbounded port scans'],
     },
   };
 
+  result.ai = aiApiKey
+    ? { status: 'not-analyzed', summary: '', triage: [], review: [], note: 'AI analysis is on-demand. Use "Analyze with AI" to generate triage and summaries for this scan.' }
+    : { status: 'not-configured', summary: '', triage: [], review: [], note: 'AI is off. Set ARGUS_AI_API_KEY in .env and restart the app to enable triage, summaries, and review.' };
   job.state = 'complete';
   job.progress = 100;
   job.stage = 'Complete';
@@ -536,7 +605,7 @@ function validateTarget(value) {
 
 function assertAllowedTarget(hostname) {
   if (isAllowedHost(hostname, allowedTargets)) return;
-  throw new Error(`Target host "${hostname}" is outside the configured allowlist (${allowedTargets.join(', ')}). Add it to SENTINEL_ALLOWED_TARGETS to permit scans.`);
+  throw new Error(`Target host "${hostname}" is outside the configured allowlist (${allowedTargets.join(', ')}). Add it to ARGUS_ALLOWED_TARGETS to permit scans.`);
 }
 
 // WHATWG URL keeps IPv6 literals in brackets; every check below wants the bare host.
@@ -743,21 +812,37 @@ function deduplicateFindings(findings) {
 
 async function discoverSubdomains(hostname, active) {
   const rootDomain = getRootDomain(hostname);
-  const result = { rootDomain, source: 'crt.sh certificate transparency', queried: false, discovered: [], note: 'Certificate-transparency names are leads to verify, not proof that an application is deployed.' };
+  const result = { rootDomain, source: 'certificate transparency', queried: false, discovered: [], note: 'Certificate-transparency names are leads to verify, not proof that an application is deployed.' };
   if (net.isIP(hostname)) { result.note = 'Subdomain discovery is skipped for direct IP targets.'; return result; }
   if (!rootDomain || rootDomain === hostname && hostname.split('.').length < 2) return result;
   try {
-    const query = `https://crt.sh/?q=${encodeURIComponent(`%.${rootDomain}`)}&output=json`;
-    const payload = JSON.parse(await fetchExternalText(query, 10_000, 3_000_000));
-    const names = new Set();
-    for (const entry of Array.isArray(payload) ? payload : []) {
-      for (const rawName of String(entry.name_value || '').split(/\r?\n/)) {
-        const name = rawName.trim().toLowerCase().replace(/^\*\./, '');
-        if (name && name.endsWith(`.${rootDomain}`) && name !== rootDomain && /^[a-z0-9.-]+$/.test(name)) names.add(name);
+    // Cert Spotter times out server-side on very large domains; the public
+    // index is the fallback that still returns a bounded name list there.
+    const sources = [
+      { name: 'Cert Spotter', url: `https://api.certspotter.com/v1/issuances?domain=${encodeURIComponent(rootDomain)}&include_subdomains=true&expand=dns_names`, names: (entry) => entry.dns_names || [] },
+      { name: 'Subdomain Center', url: `https://api.subdomain.center/?domain=${encodeURIComponent(rootDomain)}`, names: (entry) => [entry] },
+    ];
+    let names = null;
+    let lastError = null;
+    for (const source of sources) {
+      try {
+        const payload = JSON.parse(await fetchExternalText(source.url, 10_000, 3_000_000));
+        names = new Set();
+        for (const entry of Array.isArray(payload) ? payload : []) {
+          for (const rawName of source.names(entry)) {
+            const name = String(rawName).trim().toLowerCase().replace(/^\*\./, '');
+            if (name && name.endsWith(`.${rootDomain}`) && name !== rootDomain && /^[a-z0-9.-]+$/.test(name)) names.add(name);
+          }
+        }
+        result.source = source.name;
+        break;
+      } catch (error) {
+        lastError = error;
       }
     }
+    if (!names) throw lastError || new Error('no source returned data');
     result.queried = true;
-    result.discovered = [...names].sort().slice(0, 50).map((host) => ({ host, source: 'crt.sh', status: 'discovered' }));
+    result.discovered = [...names].sort().slice(0, 50).map((host) => ({ host, source: result.source, status: 'discovered' }));
     if (active) {
       for (const item of result.discovered.slice(0, 12)) {
         try {
@@ -784,6 +869,35 @@ function getRootDomain(hostname) {
   return secondLevelCountrySuffixes.has(suffix) ? parts.slice(-3).join('.') : suffix;
 }
 
+// Email-spoofing posture comes from DNS TXT records. IP targets have no domain,
+// and only an actually missing record is reported; transient DNS failures are
+// skipped rather than turned into findings.
+async function inspectDnsPolicy(hostname) {
+  const findings = [];
+  if (net.isIP(hostname)) return findings;
+  const root = getRootDomain(hostname);
+  if (!root) return findings;
+  const push = (finding) => findings.push({ host: root, ...finding });
+  const missingRecord = (error) => ['ENODATA', 'ENOTFOUND', 'NXDOMAIN'].includes(error?.code);
+  const noSpf = { title: `No SPF record is published for ${root}`, severity: 'Low', category: 'Request integrity', path: '/', score: 2.4, technique: 'DNS TXT inspection', summary: 'The domain publishes no SPF policy, so any server can send mail that claims to be from it.', evidence: `TXT lookup for ${root} returned no v=spf1 record`, remediation: 'Publish an SPF policy that lists the hosts allowed to send mail for the domain.', fix: 'Add a v=spf1 TXT record covering legitimate senders and verify delivery.' };
+  const noDmarc = { title: `No DMARC record is published for ${root}`, severity: 'Low', category: 'Request integrity', path: '/', score: 2.4, technique: 'DNS TXT inspection', summary: 'The domain publishes no DMARC policy, so receivers have no instruction for handling spoofed mail.', evidence: `TXT lookup for _dmarc.${root} returned no v=DMARC1 record`, remediation: 'Publish a DMARC policy with reporting before moving to enforcement.', fix: `Add a v=DMARC1 TXT record at _dmarc.${root}, starting in monitor-only mode.` };
+  try {
+    const txt = (await dns.resolveTxt(root)).flat();
+    const spf = txt.find((record) => /^v=spf1/i.test(record));
+    if (!spf) push(noSpf);
+    else if (/[+?]all\b/i.test(spf)) push({ title: `SPF record is permissive for ${root}`, severity: 'Low', category: 'Request integrity', path: '/', score: 2.6, technique: 'DNS TXT inspection', summary: 'The SPF policy ends in a permissive qualifier, so unlisted hosts may still send mail for the domain.', evidence: `TXT: ${spf}`, remediation: 'Restrict the policy to the hosts that actually send mail.', fix: 'Replace the permissive qualifier with -all after confirming legitimate senders.' });
+  } catch (error) {
+    if (missingRecord(error)) push(noSpf);
+  }
+  try {
+    const dmarc = (await dns.resolveTxt(`_dmarc.${root}`)).flat().find((record) => /^v=DMARC1/i.test(record));
+    if (!dmarc) push(noDmarc);
+  } catch (error) {
+    if (missingRecord(error)) push(noDmarc);
+  }
+  return findings;
+}
+
 function inspectSurface({ initial, html, origin, certificate, robots }) {
   const findings = [];
   const headers = initial.response.headers;
@@ -799,6 +913,10 @@ function inspectSurface({ initial, html, origin, certificate, robots }) {
   if (!headers.get('referrer-policy')) add({ title: 'Referrer-Policy is missing', severity: 'Low', category: 'Security headers', path: origin.pathname || '/', score: 3.1, technique: 'Response policy inspection', summary: 'The default referrer behavior may disclose more URL detail than intended to linked origins.', evidence: 'No referrer-policy response header observed', remediation: 'Choose a referrer policy that matches the application’s privacy and analytics requirements.', fix: 'Set Referrer-Policy to strict-origin-when-cross-origin or a stricter policy where appropriate.' });
   if (!headers.get('permissions-policy')) add({ title: 'Permissions-Policy is missing', severity: 'Low', category: 'Security headers', path: origin.pathname || '/', score: 2.7, technique: 'Browser capability policy inspection', summary: 'Browser capabilities such as camera, microphone, and geolocation are not explicitly scoped.', evidence: 'No permissions-policy response header observed', remediation: 'Declare only the browser features the application needs and disable the rest.', fix: 'Add a least-privilege Permissions-Policy at the edge and validate feature behavior.' });
   if (!headers.get('x-content-type-options')) add({ title: 'X-Content-Type-Options is missing', severity: 'Low', category: 'Security headers', path: origin.pathname || '/', score: 2.5, technique: 'MIME sniffing protection inspection', summary: 'Browsers are not instructed to respect declared content types instead of guessing from response bytes.', evidence: 'No x-content-type-options response header observed', remediation: 'Send nosniff on HTML, script, and style responses.', fix: 'Add X-Content-Type-Options: nosniff at the edge and verify static assets and error responses.' });
+  if (!headers.get('cross-origin-opener-policy')) add({ title: 'Cross-Origin-Opener-Policy is not declared', severity: 'Low', category: 'Cross-origin policy', path: origin.pathname || '/', score: 2.4, technique: 'Cross-origin isolation inspection', summary: 'The page does not declare whether other origins may open it as a top-level document, leaving cross-window access undeclared.', evidence: 'No cross-origin-opener-policy response header observed', remediation: 'Decide the isolation level the page needs and declare it explicitly.', fix: 'Set Cross-Origin-Opener-Policy to same-origin or same-origin-allow-popups where suitable.' });
+  if (!headers.get('cross-origin-embedder-policy')) add({ title: 'Cross-Origin-Embedder-Policy is not declared', severity: 'Low', category: 'Cross-origin policy', path: origin.pathname || '/', score: 2.2, technique: 'Cross-origin isolation inspection', summary: 'The page does not require cross-origin resources to be granted permission, so it can load opaque embedded content.', evidence: 'No cross-origin-embedder-policy response header observed', remediation: 'Enable it only after every embedded resource is CORP or CORS compatible.', fix: 'Set Cross-Origin-Embedder-Policy to require-corp after auditing embedded resources.' });
+  if (!headers.get('cross-origin-resource-policy')) add({ title: 'Cross-Origin-Resource-Policy is not declared', severity: 'Low', category: 'Cross-origin policy', path: origin.pathname || '/', score: 2.2, technique: 'Cross-origin isolation inspection', summary: 'Resources do not state whether other origins may embed them.', evidence: 'No cross-origin-resource-policy response header observed', remediation: 'Declare the embedding policy per resource family.', fix: 'Set Cross-Origin-Resource-Policy to same-origin, same-site, or cross-site as appropriate.' });
+  if (!headers.get('cache-control')) add({ title: 'Cache-Control is not declared', severity: 'Low', category: 'Security headers', path: origin.pathname || '/', score: 2.3, technique: 'Response caching inspection', summary: 'The response declares no caching policy, so intermediaries and browsers choose their own behavior for potentially sensitive pages.', evidence: 'No cache-control response header observed', remediation: 'Pick an explicit caching policy for HTML and authenticated responses.', fix: 'Set Cache-Control (for example no-store on authenticated HTML) and verify what intermediaries actually cache.' });
 
   inspectCsp(csp, add, origin);
   if (transport) inspectHsts(headers.get('strict-transport-security'), add, origin);
@@ -828,7 +946,10 @@ function inspectSurface({ initial, html, origin, certificate, robots }) {
 
   const server = headers.get('server') || '';
   const poweredBy = headers.get('x-powered-by') || '';
-  if (/[\w-]+\/\d/.test(server) || poweredBy) add({ title: 'Technology version header is exposed', severity: 'Low', category: 'Information exposure', path: origin.pathname || '/', score: 2.9, technique: 'Response metadata review', summary: 'The response reveals implementation or version metadata that makes passive fingerprinting easier.', evidence: [server && `Server: ${server}`, poweredBy && `X-Powered-By: ${poweredBy}`].filter(Boolean).join(' · '), remediation: 'Remove version tokens from public headers while keeping exact build data in internal telemetry.', fix: 'Disable verbose server banners and verify error, health, and normal responses after deployment.' });
+  const serverSignature = extractServerSignature(server);
+  if (serverSignature?.version) add({ title: 'Server version is exposed in the Server header', severity: 'Low', category: 'Information exposure', path: origin.pathname || '/', score: 2.9, technique: 'Response metadata review', summary: 'The response discloses the web server product and version, which makes version-specific issue matching easier for a passive observer.', evidence: `Server: ${server}`, remediation: 'Remove version tokens from the public Server header while keeping exact build data in internal telemetry.', fix: 'Configure a product-only or empty Server banner and verify normal, error, and health responses after deployment.' });
+  if (serverSignature?.os) add({ title: 'Operating system details are exposed in the Server header', severity: 'Low', category: 'Information exposure', path: origin.pathname || '/', score: 2.6, technique: 'Response metadata review', summary: 'The response discloses platform details that help an observer narrow the host to known OS-level issues.', evidence: `Server: ${server}`, remediation: 'Suppress the platform comment in the public Server banner and keep the exact platform in internal inventory.', fix: 'Remove the operating-system comment from the Server header and verify responses after deployment.' });
+  if (poweredBy) add({ title: 'Technology version header is exposed', severity: 'Low', category: 'Information exposure', path: origin.pathname || '/', score: 2.9, technique: 'Response metadata review', summary: 'The response reveals implementation or version metadata that makes passive fingerprinting easier.', evidence: `X-Powered-By: ${poweredBy}`, remediation: 'Remove version tokens from public headers while keeping exact build data in internal telemetry.', fix: 'Disable verbose server banners and verify error, health, and normal responses after deployment.' });
   inspectCertificate(certificate, add, origin);
   inspectRobots(robots, add, origin);
   return findings;
@@ -859,7 +980,10 @@ function inspectHsts(header, add, origin) {
   const problems = [];
   if (!Number.isFinite(maxAge) || maxAge < 15552000) problems.push('max-age is below 180 days');
   if (!/includeSubDomains/i.test(header)) problems.push('includeSubDomains is missing');
-  if (!problems.length) return;
+  if (!problems.length) {
+    if (maxAge >= 31536000 && !/preload/i.test(header)) add({ title: 'HSTS is not preloaded', severity: 'Low', category: 'Security headers', path: origin.pathname || '/', score: 2.1, technique: 'HSTS header inspection', summary: 'The policy is strong but the host does not ask browsers to preload HSTS, so the first connection to the host or a subdomain is still unprotected.', evidence: `Strict-Transport-Security: ${header}`, remediation: 'Decide whether to join the HSTS preload list; it is hard to leave, so confirm every subdomain is HTTPS-only first.', fix: 'Add the preload directive to Strict-Transport-Security and submit the domain at hstspreload.org.' });
+    return;
+  }
   add({ title: 'HSTS policy is weaker than recommended', severity: 'Low', category: 'Security headers', path: origin.pathname || '/', score: 2.6, technique: 'HSTS header inspection', summary: 'HSTS is present but would not protect the host for the recommended duration or across subdomains.', evidence: `Strict-Transport-Security: ${header} (${problems.join('; ')})`, remediation: 'After confirming HTTPS everywhere, raise max-age to at least 180 days and add includeSubDomains.', fix: 'Update the header to max-age=31536000; includeSubDomains and re-scan.' });
 }
 
@@ -932,7 +1056,7 @@ async function inspectWebPorts(hostname) {
 async function runControlledActiveChecks(origin, links) {
   const requests = [];
   const findings = [];
-  const requestOrigin = 'https://sentinel-validation.invalid';
+  const requestOrigin = 'https://argus-validation.invalid';
   const targets = [new URL(origin.pathname || '/', origin), ...links.slice(0, 4)];
   const addFinding = (finding) => findings.push({ host: origin.host, ...finding });
 
@@ -953,7 +1077,7 @@ async function runControlledActiveChecks(origin, links) {
           addFinding({ title: 'CORS preflight reflects an arbitrary origin', severity: 'Medium', category: 'Cross-origin policy', path: target.pathname || '/', score: 6.2, technique: 'Controlled CORS preflight', summary: 'A non-browser validation origin was reflected by the target during an OPTIONS preflight.', evidence: `OPTIONS ${target.pathname || '/'} → Access-Control-Allow-Origin: ${accessControlAllowOrigin}${accessControlAllowCredentials ? `; credentials: ${accessControlAllowCredentials}` : ''}`, remediation: 'Allow only the application origins that require cross-origin access and never reflect arbitrary Origin values.', fix: 'Replace reflection logic with an explicit origin allowlist, keep credentials disabled unless necessary, and re-run active validation.' });
         }
         if (method === 'OPTIONS' && /(^|,\s*)TRACE(,|\s*$)/i.test(allow)) {
-          addFinding({ title: 'TRACE is advertised by the target', severity: 'Low', category: 'HTTP method policy', path: target.pathname || '/', score: 3.5, technique: 'OPTIONS method inspection', summary: 'The target advertises TRACE in its Allow header. The method was not executed by Sentinel.', evidence: `OPTIONS ${target.pathname || '/'} → Allow: ${allow}`, remediation: 'Disable TRACE unless a documented, controlled integration requires it.', fix: 'Remove TRACE from the server method policy and verify the Allow response with another active scan.' });
+          addFinding({ title: 'TRACE is advertised by the target', severity: 'Low', category: 'HTTP method policy', path: target.pathname || '/', score: 3.5, technique: 'OPTIONS method inspection', summary: 'The target advertises TRACE in its Allow header. The method was not executed by Argus.', evidence: `OPTIONS ${target.pathname || '/'} → Allow: ${allow}`, remediation: 'Disable TRACE unless a documented, controlled integration requires it.', fix: 'Remove TRACE from the server method policy and verify the Allow response with another active scan.' });
         }
       } catch {
         requests.push({ method, path: target.pathname || '/', status: 'unreachable' });
@@ -978,18 +1102,13 @@ function fingerprint({ headers, html, serverSignature }) {
     const versionNote = serverSignature?.version ? ` — version ${serverSignature.version} detected` : '';
     add('Server', `Server header: ${server}${versionNote}`);
   }
+  if (serverSignature?.version) add('Server version', `${serverSignature.product} ${serverSignature.version} disclosed in the Server header`);
+  if (serverSignature?.os) add('Operating system', `${serverSignature.os} disclosed in the Server header`);
   if (headers.get('x-powered-by')) add('Runtime', `X-Powered-By: ${headers.get('x-powered-by')}`);
   if (/__NEXT_DATA__|_next\/static/i.test(html)) add('Next.js', 'Next.js asset or data marker observed in HTML');
   if (/wp-content|wp-includes/i.test(html)) add('WordPress', 'WordPress public asset path observed in HTML');
   if (/data-reactroot|react(?:\.production)?\.min\.js/i.test(html)) add('React', 'React marker observed in HTML');
   return technologies;
-}
-
-function extractServerSignature(serverHeader) {
-  if (!serverHeader) return null;
-  const versionMatch = serverHeader.match(/([a-z][a-z0-9._-]*)\/(\d+(?:\.\d+){0,3})/i);
-  if (!versionMatch) return { product: serverHeader.trim(), version: null, raw: serverHeader };
-  return { product: versionMatch[1].toLowerCase(), version: versionMatch[2], majorVersion: versionMatch[2].split('.')[0], raw: serverHeader };
 }
 
 async function lookupServerIntelligence(serverSignature) {
@@ -1055,6 +1174,35 @@ async function lookupVulDb(signature) {
     return { name: 'VulDB', status: 'checked', query, url, matches, note: 'Authenticated VulDB search results. Version matching should be confirmed against the vendor release and internal inventory.' };
   } catch (error) {
     return { name: 'VulDB', status: 'unavailable', query, url, matches: [], note: `VulDB lookup failed: ${error.message}` };
+  }
+}
+
+// One model call backs all AI surfaces (triage, summary, review, chat). It is
+// gated by ARGUS_AI_API_KEY and degrades to a 'not-configured' result so the
+// app and tests work with no key and no network.
+async function callAiModel(prompt) {
+  const response = await fetch(`${aiBaseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${aiApiKey}` },
+    body: JSON.stringify({ model: aiModel, temperature: 0.2, messages: [{ role: 'user', content: prompt }] }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`AI provider returned HTTP ${response.status}`);
+  const payload = await response.json();
+  const text = payload?.choices?.[0]?.message?.content;
+  if (typeof text !== 'string') throw new Error('AI provider returned no message');
+  return text;
+}
+
+async function analyzeScanWithAi(result) {
+  const empty = { summary: '', triage: [], review: [] };
+  if (!aiApiKey) return { status: 'not-configured', ...empty, note: 'AI is off. Set ARGUS_AI_API_KEY in .env and restart the app to enable triage, summaries, and review.' };
+  try {
+    const parsed = parseScanAnalysis(await callAiModel(buildScanAnalysisPrompt(result)));
+    if (!parsed) return { status: 'unavailable', ...empty, note: 'The AI provider returned an unparseable response.' };
+    return { status: 'ok', ...parsed, note: 'AI guidance is advisory and grounded in the observed result. Confirm before acting.' };
+  } catch (error) {
+    return { status: 'unavailable', ...empty, note: `AI analysis failed: ${error.message}` };
   }
 }
 
