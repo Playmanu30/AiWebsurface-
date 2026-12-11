@@ -67,16 +67,16 @@ def arrow(ax, x1, y1, x2, y2, color=MUTED):
 
 
 def fig_architecture():
-    fig, ax = plt.subplots(figsize=(7.2, 4.6), dpi=220)
+    fig, ax = plt.subplots(figsize=(7.2, 5.2), dpi=220)
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     ax.axis("off")
 
     # Layer bands
     bands = [
-        (0.70, 0.28, "Presentation Layer  —  React 19 + Vite single-page console", FILL),
-        (0.37, 0.28, "Application Layer  —  Express 5 REST API (Node.js)", FILL2),
-        (0.04, 0.28, "Analysis Layer  —  authorized passive scan engine", FILL3),
+        (0.72, 0.26, "Presentation Layer  —  React 19 + Vite single-page console", FILL),
+        (0.40, 0.26, "Application Layer  —  Express 5 REST API (Node.js)", FILL2),
+        (0.02, 0.34, "Analysis Layer  —  authorized passive scan engine", FILL3),
     ]
     for y, h, label, fc in bands:
         ax.add_patch(
@@ -86,29 +86,29 @@ def fig_architecture():
                 linewidth=0.8, edgecolor="#cbd5e1", facecolor=fc, alpha=0.55,
             )
         )
-        ax.text(0.035, y + h - 0.035, label, fontsize=8.6, color=MUTED, va="top")
+        ax.text(0.035, y + h - 0.025, label, fontsize=8.6, color=MUTED, va="top")
 
     ui = ["Scan form", "Progress view", "Findings & posture", "Report actions"]
     for i, t in enumerate(ui):
-        box(ax, 0.06 + i * 0.225, 0.735, 0.19, 0.12, t, fs=7.6)
+        box(ax, 0.06 + i * 0.225, 0.755, 0.19, 0.13, t, fs=7.6)
 
     api = ["Basic / Bearer auth\n+ sessions", "Scan orchestrator\n+ rate limits", "Report generator\nHTML / JSON", "Audit log\n(JSONL)"]
     for i, t in enumerate(api):
-        box(ax, 0.06 + i * 0.225, 0.405, 0.19, 0.135, t, fs=7.4, fc="#ffffff")
+        box(ax, 0.06 + i * 0.225, 0.43, 0.19, 0.15, t, fs=7.4, fc="#ffffff")
 
     eng = ["HTTP fetcher\n(TLS posture)", "Header / cookie\nanalyzer", "Bounded crawler\n(depth 2, 40 routes)"]
     for i, t in enumerate(eng):
-        box(ax, 0.06 + i * 0.305, 0.17, 0.26, 0.085, t, fs=7.2, fc="#ffffff")
+        box(ax, 0.06 + i * 0.305, 0.175, 0.26, 0.10, t, fs=7.2, fc="#ffffff")
 
     eng2 = ["Common-port prober\n(12 ports)", "CT subdomain\ndiscovery (crt.sh)", "Fingerprint + version\nintelligence"]
     for i, t in enumerate(eng2):
-        box(ax, 0.06 + i * 0.305, 0.06, 0.26, 0.085, t, fs=7.2, fc="#ffffff")
+        box(ax, 0.06 + i * 0.305, 0.045, 0.26, 0.10, t, fs=7.2, fc="#ffffff")
 
-    arrow(ax, 0.5, 0.70, 0.5, 0.545)
-    arrow(ax, 0.5, 0.37, 0.5, 0.262)
+    arrow(ax, 0.5, 0.715, 0.5, 0.67)
+    arrow(ax, 0.5, 0.395, 0.5, 0.35)
 
-    ax.text(0.5, 0.515, "HTTPS + JSON (Basic/Bearer)", fontsize=6.8, color=MUTED, ha="center")
-    ax.text(0.5, 0.185, "in-process calls (single Node.js runtime)", fontsize=6.8, color=MUTED, ha="center")
+    ax.text(0.52, 0.692, "HTTPS + JSON (Basic/Bearer)", fontsize=6.8, color=MUTED, ha="left", va="center")
+    ax.text(0.52, 0.372, "in-process calls (single Node.js runtime)", fontsize=6.8, color=MUTED, ha="left", va="center")
 
     fig.savefig(FIG / "fig_arch.png", bbox_inches="tight")
     plt.close(fig)
@@ -274,6 +274,7 @@ def fig_timing():
 # --------------------------------------------------------------------------
 
 TITLE_FONT = "Times New Roman"
+STATE = {"label": "", "Figure": 0, "Table": 0}
 
 
 def set_run_font(run, size=12, bold=False, italic=False, color=INK, name=TITLE_FONT):
@@ -321,8 +322,8 @@ def configure_styles(doc: Document):
 
     cap = doc.styles["Caption"]
     cap.font.name = TITLE_FONT
-    cap.font.size = Pt(10)
-    cap.font.italic = True
+    cap.font.size = Pt(11)
+    cap.font.italic = False
     cap.font.bold = False
     cap.font.color.rgb = RGBColor(0x1F, 0x29, 0x37)
     cap.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -419,43 +420,57 @@ def heading(doc, text, level=1, page_break=False):
         p.paragraph_format.page_break_before = True
     set_run_font(p.add_run(text), {1: 14, 2: 12, 3: 12}[level], bold=True,
                  italic=(level == 3), color="#000000")
+    if level == 1:
+        if text.startswith("Chapter "):
+            STATE["label"] = text.split()[1]
+        else:
+            STATE["label"] = ""
+        STATE["Figure"] = 0
+        STATE["Table"] = 0
+    if text.startswith("Appendix-"):
+        STATE["label"] = text.split("Appendix-", 1)[1].split()[0]
+        STATE["Figure"] = 0
+        STATE["Table"] = 0
     return p
 
 
-def add_seq(paragraph, identifier: str):
+def add_seq(paragraph, identifier: str, value: int):
     def fld(kind):
         el = OxmlElement("w:fldChar")
         el.set(qn("w:fldCharType"), kind)
         return el
 
     r = paragraph.add_run()
-    set_run_font(r, 10, italic=True)
+    set_run_font(r, 11)
     r._r.append(fld("begin"))
     r2 = paragraph.add_run()
-    set_run_font(r2, 10, italic=True)
+    set_run_font(r2, 11)
     it = OxmlElement("w:instrText")
     it.set(qn("xml:space"), "preserve")
-    it.text = f" SEQ {identifier} \\* ARABIC \\s 1 "
+    # force the chapter-relative value; Word's \s 1 would count front-matter headings as chapters
+    it.text = f" SEQ {identifier} \\* ARABIC \\r {value} "
     r2._r.append(it)
     r3 = paragraph.add_run()
-    set_run_font(r3, 10, italic=True)
+    set_run_font(r3, 11)
     r3._r.append(fld("separate"))
-    r4 = paragraph.add_run("0")
-    set_run_font(r4, 10, italic=True)
+    r4 = paragraph.add_run(str(value))
+    set_run_font(r4, 11)
     r5 = paragraph.add_run()
-    set_run_font(r5, 10, italic=True)
+    set_run_font(r5, 11)
     r5._r.append(fld("end"))
 
 
 def caption(doc, identifier: str, text: str):
+    STATE[identifier] += 1
+    label = STATE["label"] + "." if STATE["label"] else ""
     p = doc.add_paragraph(style="Caption")
-    set_run_font(p.add_run(("Fig. " if identifier == "Figure" else "Table ") + ""), 10, italic=True)
-    add_seq(p, identifier)
-    set_run_font(p.add_run(": " + text), 10, italic=True)
+    set_run_font(p.add_run(("Fig. " if identifier == "Figure" else "Table ") + label), 11)
+    add_seq(p, identifier, STATE[identifier])
+    set_run_font(p.add_run(". " + text), 11)
     return p
 
 
-def figure(doc, path: pathlib.Path, title: str, width=5.9):
+def figure(doc, path: pathlib.Path, title: str, width=5.6):
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p.paragraph_format.space_before = Pt(6)
@@ -474,7 +489,8 @@ def shade(cell, fill):
 
 
 def table(doc, title, headers, rows, widths=None, font_size=9):
-    caption(doc, "Table", title)
+    if title:
+        caption(doc, "Table", title)
     t = doc.add_table(rows=1, cols=len(headers))
     t.style = "Table Grid"
     t.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -497,6 +513,9 @@ def table(doc, title, headers, rows, widths=None, font_size=9):
             p.alignment = WD_ALIGN_PARAGRAPH.LEFT
             set_run_font(p.add_run(str(value)), font_size)
     if widths:
+        total = sum(widths)
+        if total > 5.7:  # printable width: A4 minus 1.5in binding and 1in right margin
+            widths = [w * 5.7 / total for w in widths]
         for row in t.rows:
             for i, w in enumerate(widths):
                 row.cells[i].width = Inches(w)
@@ -512,7 +531,7 @@ def code_block(doc, text):
     p.alignment = WD_ALIGN_PARAGRAPH.LEFT
     run = p.add_run(text)
     run.font.name = "Courier New"
-    run.font.size = Pt(8.5)
+    run.font.size = Pt(8)
     rpr = run._element.get_or_add_rPr()
     rfonts = OxmlElement("w:rFonts")
     for attr in ("w:ascii", "w:hAnsi", "w:cs"):
@@ -535,22 +554,34 @@ def build():
     set_page_number_format(doc.sections[0], "decimal", 1)
 
     # ---------------- Cover (unnumbered) ----------------
-    para(doc, "[INSTITUTION NAME]", 16, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
-    para(doc, "[Department Name]", 13, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=24)
-    para(doc, "A PROJECT REPORT ON", 12, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=10)
-    para(doc, "SENTINEL SURFACE:", 18, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
-    para(doc, "AN AUTHORIZED PASSIVE WEB SURFACE", 15, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=14)
-    para(doc, "SECURITY SCANNER", 15, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=28)
-    para(doc, "Submitted in partial fulfilment of the requirements for the award of the degree of", 11,
-         italic=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=6)
-    para(doc, "BACHELOR OF TECHNOLOGY", 13, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=26)
-    para(doc, "Submitted by", 11, italic=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=6)
-    para(doc, "[Student Name]", 12, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
-    para(doc, "[Roll Number]", 12, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=22)
-    para(doc, "Under the guidance of", 11, italic=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=6)
-    para(doc, "[Guide / Supervisor Name]", 12, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
-    para(doc, "[Designation]", 11, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=30)
-    para(doc, "DECEMBER 2026", 12, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
+    para(doc, "School of Computer Science and Engineering", 18, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
+    para(doc, "(Computer Science & Engineering) Faculty of Engineering & Technology", 13,
+         align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
+    para(doc, "Jain Global Campus, Kanakapura Taluk - 562112, Ramanagara District, Karnataka, India", 10,
+         align=WD_ALIGN_PARAGRAPH.CENTER, space_after=16)
+    para(doc, "2026-2027", 12, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
+    para(doc, "(M.Tech 4th Semester)", 10, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=22)
+    para(doc, "A Project Report on", 12, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=12)
+    para(doc, "\u201cSentinel Surface: An Authorized Passive Web Surface Security Scanner\u201d", 17, bold=True,
+         align=WD_ALIGN_PARAGRAPH.CENTER, space_after=14)
+    para(doc, "Submitted in partial fulfilment for the award of the degree of", 12, bold=True,
+         align=WD_ALIGN_PARAGRAPH.CENTER, space_after=8)
+    para(doc, "Master of Technology in", 14, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=4)
+    para(doc, "COMPUTER SCIENCE AND ENGINEERING", 15, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=18)
+    para(doc, "Submitted by", 12, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=6)
+    para(doc, "Rakshitha M", 12, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
+    para(doc, "USN: 25MTRCY017", 12, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=18)
+    para(doc, "Under the guidance of", 12, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=6)
+    para(doc, "Dr. S Nagaraj", 12, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
+    para(doc, "Associate Professor", 12, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
+    para(doc, "Department of Computer Science and Engineering", 10, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
+    para(doc, "Faculty of Engineering & Technology", 10, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
+    para(doc, "JAIN (Deemed-to-be University)", 10, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=22)
+    para(doc, "Department of Computer Science and Engineering", 10, bold=True,
+         align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
+    para(doc, "Faculty of Engineering & Technology", 10, bold=True, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
+    para(doc, "Jain Global Campus, Kanakapura Taluk - 562112, Ramanagara District, Karnataka, India", 9,
+         align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
 
     # ---------------- Front matter section (roman) ----------------
     front = doc.add_section(WD_SECTION.NEW_PAGE)
@@ -561,48 +592,62 @@ def build():
     fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
     add_page_field(fp)
 
-    heading(doc, "BONAFIDE CERTIFICATE", 1)
-    para(doc, "This is to certify that the project report titled \u201cSentinel Surface: An Authorized Passive Web "
-              "Surface Security Scanner\u201d is a bonafide record of the original work carried out by "
-              "[Student Name] ([Roll Number]), submitted to [Institution Name] in partial fulfilment of the "
-              "requirements for the award of the degree of Bachelor of Technology in [Branch], during the academic "
-              "year 2026\u201327.")
+    heading(doc, "CERTIFICATE", 1)
+    para(doc, "This is to certify that the project work titled \u201cSentinel Surface: An Authorized Passive Web "
+              "Surface Security Scanner\u201d is carried out by Rakshitha M [25MTRCY017], a bonafide student of "
+              "Master of Technology at the Department of Computer Science and Engineering, Faculty of Engineering "
+              "& Technology, JAIN (Deemed-to-be University), Bengaluru, in partial fulfilment of the requirements "
+              "for the award of the degree of Master of Technology in Computer Science and Engineering during the "
+              "academic year 2026-2027.")
     para(doc, "The work has been carried out under my supervision and the report has not been submitted elsewhere "
-              "for the award of any other degree or diploma. The contents of this report have been verified and "
-              "are found to be satisfactory to the best of my knowledge.", space_after=44)
-    para(doc, "Signature of the Guide", 11, bold=True, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=0)
-    para(doc, "[Guide Name], [Designation]", 11, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=36)
-    para(doc, "Signature of the Head of the Department", 11, bold=True, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=0)
-    para(doc, "[HOD Name], [Department]", 11, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=36)
-    para(doc, "Internal Examiner", 11, bold=True, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=0)
-    para(doc, "External Examiner", 11, bold=True, align=WD_ALIGN_PARAGRAPH.LEFT)
+              "for the award of any other degree or diploma. The contents of this report have been verified and are "
+              "found to be satisfactory to the best of my knowledge.", space_after=36)
+    para(doc, "Dr. S Nagaraj", 12, bold=True, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=0)
+    para(doc, "Associate Professor", 11, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=0)
+    para(doc, "Project Guide & Program Head,", 11, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=0)
+    para(doc, "Department of CSE \u2013 Cybersecurity,", 11, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=0)
+    para(doc, "Faculty of Engineering & Technology,", 11, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=0)
+    para(doc, "JAIN (Deemed-to-be University)", 11, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=28)
+    para(doc, "Dr. Venkadeshwaran K", 12, bold=True, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=0)
+    para(doc, "Deputy Dean - Academics,", 11, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=0)
+    para(doc, "Faculty of Engineering & Technology,", 11, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=0)
+    para(doc, "JAIN (Deemed-to-be University)", 11, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=36)
+    para(doc, "Name of the Examiner                                Signature of Examiner", 11, bold=True,
+         align=WD_ALIGN_PARAGRAPH.LEFT, space_after=0)
+    para(doc, "Date:", 11, align=WD_ALIGN_PARAGRAPH.LEFT)
 
     heading(doc, "DECLARATION", 1, page_break=True)
-    para(doc, "I hereby declare that the project report titled \u201cSentinel Surface: An Authorized Passive Web "
-              "Surface Security Scanner\u201d, submitted to [Institution Name] in partial fulfilment of the "
-              "requirements for the award of the degree of Bachelor of Technology in [Branch], is a record of "
-              "original work carried out by me under the guidance of [Guide Name].")
-    para(doc, "I further declare that no part of this report has been copied from any other source without proper "
-              "citation, and that all third-party tools, libraries and reference material used in the implementation "
-              "have been duly acknowledged. The similarity index of this report, verified through the institutional "
-              "plagiarism detection service, is below the permitted threshold of 10 percent.", space_after=44)
-    para(doc, "Place: [City]", 12, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=6)
-    para(doc, "Date: [DD/MM/YYYY]", 12, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=44)
-    para(doc, "[Student Name] ([Roll Number])", 12, bold=True, align=WD_ALIGN_PARAGRAPH.RIGHT)
+    para(doc, "I, a student of fourth semester M.Tech in Computer Science and Engineering at the Faculty of "
+              "Engineering & Technology, JAIN (Deemed-to-be University), hereby declare that the project work "
+              "titled \u201cSentinel Surface: An Authorized Passive Web Surface Security Scanner\u201d has been "
+              "carried out by me and submitted in partial fulfilment of the requirements for the award of the degree "
+              "of Master of Technology in Computer Science and Engineering.")
+    para(doc, "I further declare that this report is the result of my own work, that no part of it has been copied "
+              "from any other source without proper citation, and that all third-party tools, libraries and "
+              "reference material used in the implementation have been duly acknowledged. The similarity index of "
+              "this report, verified through the institutional plagiarism detection service, is below the permitted "
+              "threshold of ten percent.", space_after=44)
+    para(doc, "Place: Bengaluru", 12, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=6)
+    para(doc, "Date:", 12, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=44)
+    para(doc, "Rakshitha M (25MTRCY017)", 12, bold=True, align=WD_ALIGN_PARAGRAPH.RIGHT)
 
     heading(doc, "ACKNOWLEDGEMENT", 1, page_break=True)
-    para(doc, "The completion of this project would not have been possible without the guidance and support of "
-              "several people, and I take this opportunity to record my sincere gratitude to all of them.")
-    para(doc, "I am deeply grateful to my project guide, [Guide Name], whose steady counsel shaped both the technical "
-              "direction and the written presentation of this work. Periodic reviews, detailed code feedback and "
-              "patient explanations of security concepts significantly improved the quality of the final artefact.")
-    para(doc, "I extend my sincere thanks to the Head of the Department, [HOD Name], and to the faculty members of the "
-              "[Department Name] for providing the laboratory facilities, review sessions and academic environment "
-              "that made this work feasible. I also thank the project evaluation committee for their constructive "
-              "criticism during the interim demonstrations.")
-    para(doc, "Finally, I thank my classmates and friends who tested early builds, reported failures on real networks, "
-              "and offered honest usability feedback, and my family for their constant encouragement throughout the "
-              "duration of this project.")
+    para(doc, "It is a great pleasure for me to acknowledge the assistance and support of a large number of "
+              "individuals who have been responsible for the successful completion of this project work.", italic=True)
+    para(doc, "First, I take this opportunity to express my sincere gratitude to the Faculty of Engineering & "
+              "Technology, JAIN (Deemed-to-be University), for providing me with the opportunity to pursue my "
+              "Master\u2019s degree in this institution.", italic=True)
+    para(doc, "I would like to thank my guide Dr. S Nagaraj, Associate Professor, Department of Computer Science "
+              "and Engineering, for sparing his valuable time to extend his expert guidance and support throughout "
+              "the project work.", italic=True)
+    para(doc, "I extend my sincere gratitude to Dr. Venkadeshwaran K, Deputy Dean - Academics, and to the Head of "
+              "the Department and the faculty members of the Department of Computer Science and Engineering for "
+              "their encouragement, review comments and academic support.", italic=True)
+    para(doc, "I am also grateful to my family and friends who provided me with every requirement throughout the "
+              "course, and to my classmates who tested early builds and offered honest usability feedback.", italic=True)
+    para(doc, "I would like to thank one and all who directly or indirectly helped me in completing the work "
+              "successfully.", italic=True, space_after=40)
+    para(doc, "Signature of Student", 12, italic=True, align=WD_ALIGN_PARAGRAPH.RIGHT)
 
     heading(doc, "ABSTRACT", 1, page_break=True)
     para(doc, "Modern web applications expose a broad and constantly changing attack surface, and many breaches "
@@ -643,7 +688,7 @@ def build():
     add_field(p, 'TOC \\h \\z \\c "Table"',
               "Right-click and choose \u201cUpdate Field\u201d to list tables with page numbers.")
 
-    heading(doc, "LIST OF ABBREVIATIONS AND SYMBOLS", 1, page_break=True)
+    heading(doc, "NOMENCLATURE USED", 1, page_break=True)
     abbreviations = [
         ("API", "Application Programming Interface"),
         ("CDN", "Content Delivery Network"),
@@ -695,8 +740,8 @@ def build():
     add_page_field(bp)
 
     # ================= Chapter 1 =================
-    heading(doc, "CHAPTER 1  INTRODUCTION", 1, page_break=True)
-    heading(doc, "1.1  Background", 2)
+    heading(doc, "Chapter 1  INTRODUCTION", 1, page_break=True)
+    heading(doc, "1.1  Background & Motivation", 2)
     para(doc, "Every public web application exposes a surface: the set of hosts, ports, endpoints, headers, policies "
               "and third-party dependencies that an unauthenticated visitor can observe. That surface is the first "
               "thing an attacker studies and, in practice, the cheapest thing an organisation can harden. Industry "
@@ -717,20 +762,7 @@ def build():
               "flag on every scan request, authenticated access to the scanning API, and a full audit trail of every "
               "action taken by the tool.")
 
-    heading(doc, "1.2  Problem Statement", 2)
-    para(doc, "Existing practice suffers from four concrete problems. First, many scanners conflate passive "
-              "observation with active exploitation, so running them on a live property requires a maintenance "
-              "window and written approval, which discourages frequent measurement. Second, raw scanner output is "
-              "noisy: hundreds of low-value items without severity, evidence or remediation guidance, which "
-              "practitioners learn to ignore. Third, results are rarely reproducible or comparable over time, so "
-              "teams cannot tell whether a fix actually improved the security posture. Fourth, self-hosted scanning "
-              "software is itself an attractive target: unauthenticated scan endpoints become a server-side request "
-              "forgery primitive, and unbounded port probing becomes a liability rather than an asset.")
-    para(doc, "The problem addressed by this work is therefore: how can a small team perform a repeatable, "
-              "evidence-backed security assessment of a public web property using only non-destructive observation, "
-              "without exposing the scanning service itself as a new attack vector?")
-
-    heading(doc, "1.3  Objectives", 2)
+    heading(doc, "1.2  Objective", 2)
     for item in [
         "Design and implement a full-stack scanner that performs only passive, non-destructive inspection of an "
         "explicitly authorised target.",
@@ -747,7 +779,7 @@ def build():
     ]:
         bullet(doc, item)
 
-    heading(doc, "1.4  Scope and Limitations", 2)
+    heading(doc, "1.3  Delimitation of research", 2)
     para(doc, "The system targets single public web origins reachable over HTTP or HTTPS. It inspects response "
               "metadata, performs a bounded same-origin crawl, probes a fixed list of twelve common web ports, queries "
               "public certificate-transparency logs for subdomain names, and correlates exposed server versions with "
@@ -760,6 +792,20 @@ def build():
               "certificate transparency are reported as leads to verify rather than confirmed deployments, and "
               "version intelligence is only meaningful when a banner actually exposes a version.")
 
+    heading(doc, "1.4  Benefits of research", 2)
+    para(doc, "The immediate benefit is operational: a small team can measure the surface hygiene of a web property "
+              "in seconds, repeatedly, with no maintenance window and no risk of destabilising production. Because "
+              "the score is computed by a documented formula, a fix can be shown to have improved posture, which "
+              "turns security work into a visible trend rather than an occasional audit.")
+    para(doc, "A second benefit is educational and procedural. Each finding carries the observed evidence and a "
+              "concrete remediation, so the report doubles as a checklist that a developer without security "
+              "specialisation can act on. The audit log and the explicit authorization flag also model the "
+              "accountability expected of professional assessment work: who scanned what, when, and with what "
+              "authority.")
+    para(doc, "Finally, the artefact is reusable. The scan engine, authentication layer and reporting pipeline are "
+              "independent of the checks they host, so additional passive or carefully bounded active checks can be "
+              "added without redesigning the system.")
+
     heading(doc, "1.5  Organisation of the Report", 2)
     para(doc, "Chapter 2 reviews related work and identifies the gap this project fills. Chapter 3 presents the "
               "system design, including requirements, architecture, algorithms and the security design of the "
@@ -768,8 +814,9 @@ def build():
               "outlines future work. References and appendices follow the main body.")
 
     # ================= Chapter 2 =================
-    heading(doc, "CHAPTER 2  LITERATURE REVIEW", 1, page_break=True)
-    heading(doc, "2.1  Passive Reconnaissance and Its Value", 2)
+    heading(doc, "Chapter 2  LITERATURE SURVEY", 1, page_break=True)
+    heading(doc, "2.1  Literature Review", 2)
+    heading(doc, "2.1.1  Passive Reconnaissance and Its Value", 3)
     para(doc, "Reconnaissance theory distinguishes passive collection \u2014 observing third-party and publicly "
               "available data \u2014 from active probing, where the tester sends crafted traffic directly to the "
               "target [3], [7]. Passive observation is attractive because the target's exposure equals the exposure "
@@ -786,7 +833,7 @@ def build():
               "engagement, discover, attack, and report, with the report treated as a first-class deliverable "
               "rather than an afterthought [7].")
 
-    heading(doc, "2.2  Security Headers and Transport Posture", 2)
+    heading(doc, "2.1.2  Security Headers and Transport Posture", 3)
     para(doc, "Strict-Transport-Security (HSTS, RFC 6797) lets a server instruct the browser to refuse future "
               "plain-HTTP connections for a period, closing the window for protocol-downgrade interception after a "
               "first successful visit [8]. Content-Security-Policy (CSP) is the browser's principal defence against "
@@ -802,7 +849,7 @@ def build():
               "forgery respectively [5]. A passive scanner can read these attributes directly from Set-Cookie "
               "headers without ever attempting to use the cookie.")
 
-    heading(doc, "2.3  Supply-Chain Controls: Subresource Integrity", 2)
+    heading(doc, "2.1.3  Supply-Chain Controls: Subresource Integrity", 3)
     para(doc, "Third-party scripts execute with the full authority of the hosting page, so a compromised CDN or a "
               "silently updated library is a direct path to script injection. Subresource Integrity (SRI) pins a "
               "script or stylesheet to a cryptographic digest; the browser refuses to execute content whose hash "
@@ -810,7 +857,7 @@ def build():
               "stable bytes, so its absence is a signal for review rather than automatic failure \u2014 a nuance the "
               "scanner encodes by assigning medium severity and offering self-hosting as the alternative fix.")
 
-    heading(doc, "2.4  Certificate Transparency for Subdomain Discovery", 2)
+    heading(doc, "2.1.4  Certificate Transparency for Subdomain Discovery", 3)
     para(doc, "Certificate Transparency is an append-only public log of issued TLS certificates [12]. Because every "
               "public certificate names the hostname it covers, the logs become a historical map of an "
               "organisation's hostnames, including staging and legacy names that never appear in DNS zone files or "
@@ -819,7 +866,7 @@ def build():
               "this project reports explicitly, is that a logged name proves only that a certificate existed, not "
               "that a service is currently deployed at that name.")
 
-    heading(doc, "2.5  Fingerprinting and Version Intelligence", 2)
+    heading(doc, "2.1.5  Fingerprinting and Version Intelligence", 3)
     para(doc, "Server banners and framework markers enable technology identification. Classic studies of remote "
               "operating-system and server fingerprinting established that small response differences \u2014 header "
               "order, banner format, error text \u2014 are often sufficient to classify a stack [6]. Once a product "
@@ -829,7 +876,7 @@ def build():
               "that version intelligence must be conditional: when a banner hides its version (as modern CDNs and "
               "reverse proxies deliberately do), the honest output is \u201cversion not exposed\u201d, not a guess.")
 
-    heading(doc, "2.6  Existing Tools and Their Gaps", 2)
+    heading(doc, "2.2  Inferences Drawn from Literature Review", 2)
     para(doc, "Table 2.1 compares representative tools against the requirement profile of this project. The "
               "comparison is qualitative: it reflects each tool's documented default behaviour rather than an "
               "exhaustive feature matrix.")
@@ -869,8 +916,24 @@ def build():
               "checks, which are individually well documented \u2014 is the contribution of this project.")
 
     # ================= Chapter 3 =================
-    heading(doc, "CHAPTER 3  SYSTEM DESIGN AND METHODOLOGY", 1, page_break=True)
-    heading(doc, "3.1  Requirements", 2)
+    heading(doc, "Chapter 3  PROBLEM FORMULATION AND PROPOSED WORK", 1, page_break=True)
+    heading(doc, "3.1  Introduction", 2)
+    para(doc, "This chapter formalises the problem, derives the requirements from it, and presents the proposed "
+              "system in enough detail to justify the implementation choices of Chapter 4: the architecture, the "
+              "individual modules, the scan workflow and the security design of the scanner itself.")
+    heading(doc, "3.2  Problem Statement", 2)
+    para(doc, "Existing practice suffers from four concrete problems. First, many scanners conflate passive "
+              "observation with active exploitation, so running them on a live property requires a maintenance "
+              "window and written approval, which discourages frequent measurement. Second, raw scanner output is "
+              "noisy: hundreds of low-value items without severity, evidence or remediation guidance, which "
+              "practitioners learn to ignore. Third, results are rarely reproducible or comparable over time, so "
+              "teams cannot tell whether a fix actually improved the security posture. Fourth, self-hosted scanning "
+              "software is itself an attractive target: unauthenticated scan endpoints become a server-side request "
+              "forgery primitive, and unbounded port probing becomes a liability rather than an asset.")
+    para(doc, "The problem addressed by this work is therefore: how can a small team perform a repeatable, "
+              "evidence-backed security assessment of a public web property using only non-destructive observation, "
+              "without exposing the scanning service itself as a new attack vector?")
+    heading(doc, "3.3  Requirements", 2)
     para(doc, "Functional requirements were derived from the problem statement: submit a target for scanning; "
               "discover routes, services, subdomains and technologies; evaluate a fixed catalogue of passive checks; "
               "score and rank findings; retrieve live progress; export HTML and JSON reports; inspect scan history "
@@ -897,7 +960,7 @@ def build():
         widths=[1.1, 1.9, 2.9],
     )
 
-    heading(doc, "3.2  System Architecture", 2)
+    heading(doc, "3.4  Proposed System Architecture", 2)
     para(doc, "Sentinel Surface follows a three-layer architecture, shown in Figure 3.1. The presentation layer is a "
               "React single-page console served by Vite in development and by the Express static handler in "
               "production. The application layer is the Express API: it authenticates requests, enforces rate limits "
@@ -911,8 +974,8 @@ def build():
               "path in which a scan module resolves a hostname on its own, so the private-address policy cannot be "
               "bypassed by adding a new check.")
 
-    heading(doc, "3.3  Module Design", 2)
-    heading(doc, "3.3.1  Target intake and SSRF guard", 3)
+    heading(doc, "3.5  Module Design", 2)
+    heading(doc, "3.5.1  Target intake and SSRF guard", 3)
     para(doc, "A scan request supplies a target URL, an explicit authorization flag and a mode. The URL is parsed "
               "with the WHATWG URL parser; only http and https are accepted, embedded credentials are rejected and "
               "the fragment is stripped. The hostname must match the configured allowlist (exact host or a wildcard "
@@ -921,34 +984,34 @@ def build():
               "multicast, unspecified and private IPv4 ranges are rejected unless ALLOW_PRIVATE_TARGETS is "
               "explicitly enabled. The resolved address set is carried into the request so a second DNS answer "
               "cannot redirect the connection to an internal address (a DNS-rebinding defence).")
-    heading(doc, "3.3.2  Response analysis", 3)
+    heading(doc, "3.5.2  Response analysis", 3)
     para(doc, "The entry page is fetched with a bounded timeout and a fixed user agent. The analyser records status "
               "code, server and framework banners, and the full header map. Each security header is classified as "
               "present, absent or misconfigured; cookies are parsed for Secure, HttpOnly and SameSite; the HTTP/HTTPS "
               "redirect relationship is recorded to judge transport posture; and currently delivered pages are "
               "checked for cross-origin scripts without integrity attributes.")
-    heading(doc, "3.3.3  Bounded crawler", 3)
+    heading(doc, "3.5.3  Bounded crawler", 3)
     para(doc, "The crawler follows same-origin links only, to a maximum depth of two and a maximum of forty routes, "
               "with a short delay between requests. Forms are recorded with their action URLs so that public "
               "endpoints become visible, but nothing is submitted. The route table in the report shows the "
               "discovered paths, their status codes and their depth, which gives the reader a concrete map of what "
               "was actually observed rather than an unverifiable count.")
-    heading(doc, "3.3.4  Port prober", 3)
+    heading(doc, "3.5.4  Port prober", 3)
     para(doc, "Twelve fixed ports (80, 443, 3000, 5000, 8000, 8008, 8080, 8443, 8888, 9000, 9443, 10443) are probed "
               "with short connect timeouts to identify additional HTTP services. The list is intentionally small and "
               "static: it illustrates common development and proxy ports without turning the scanner into a port "
               "scanner. Reachable ports report the observed status code and server banner.")
-    heading(doc, "3.3.5  Certificate-transparency discovery", 3)
+    heading(doc, "3.5.5  Certificate-transparency discovery", 3)
     para(doc, "The registrable domain is queried against crt.sh and the returned names are deduplicated, filtered to "
               "the target's domain and reported with a source label. No traffic is sent to the discovered names; the "
               "report states explicitly that they are leads to verify.")
-    heading(doc, "3.3.6  Fingerprinting and version intelligence", 3)
+    heading(doc, "3.5.6  Fingerprinting and version intelligence", 3)
     para(doc, "Technologies are inferred from response headers and HTML markers (Next.js, WordPress, React). The "
               "Server banner is parsed with the product/version grammar used by extractServerSignature, and when a "
               "version is present the panel annotates it and the intelligence module queries public advisory sources. "
               "When no version is exposed, the module reports version-not-exposed and explains how to obtain the "
               "exact build internally \u2014 an honest negative result rather than a fabricated one.")
-    heading(doc, "3.3.7  Scoring, persistence and reporting", 3)
+    heading(doc, "3.5.7  Scoring, persistence and reporting", 3)
     para(doc, "Findings are assigned a CVSS-style impact score and grouped by category. The posture score is "
               "computed with per-category caps, so many findings of one kind cannot dominate the result:")
     code_block(doc, "weights  = { High: 18, Medium: 9, Low: 3 }\n"
@@ -962,7 +1025,7 @@ def build():
               "client address. Reports are generated from the stored result object, so an HTML report is always "
               "consistent with the JSON payload it accompanies.")
 
-    heading(doc, "3.4  Scan Workflow", 2)
+    heading(doc, "3.6  Scan Workflow", 2)
     para(doc, "Figure 3.2 shows the end-to-end workflow. Stages 1\u20134 are pure validation and cannot generate "
               "network traffic to the target; stage 5 is the first outbound request. Stages 6\u201311 are analysis "
               "passes over data already obtained or over public third-party sources. Stages 12\u201314 assemble, "
@@ -970,7 +1033,7 @@ def build():
               "console to display meaningful progress rather than a spinner.")
     figure(doc, FIG / "fig_pipeline.png", "End-to-end scan pipeline with guardrails at stages 2\u20134", width=5.4)
 
-    heading(doc, "3.5  Security Design of the Scanner Itself", 2)
+    heading(doc, "3.7  Security Design of the Scanner Itself", 2)
     para(doc, "A scanning service is a high-value target: it accepts arbitrary hostnames from users and makes "
               "outbound connections on their behalf, which is precisely the shape of a server-side request forgery "
               "primitive. Four controls address this. First, the allowlist and private-address policy restrict where "
@@ -987,7 +1050,7 @@ def build():
               "only a template, and generated data directories are excluded from version control.")
 
     # ================= Chapter 4 =================
-    heading(doc, "CHAPTER 4  IMPLEMENTATION AND TESTING", 1, page_break=True)
+    heading(doc, "Chapter 4  IMPLEMENTATION", 1, page_break=True)
     heading(doc, "4.1  Development Environment", 2)
     para(doc, "The project was developed on Windows 11 with Node.js 26 and tested against Node.js 22 in CI. The "
               "repository has no build step for the server: server/index.js and server/lib.js are ES modules executed "
@@ -1091,7 +1154,7 @@ def build():
               "the committed sources.")
 
     # ================= Chapter 5 =================
-    heading(doc, "CHAPTER 5  RESULTS AND DISCUSSION", 1, page_break=True)
+    heading(doc, "Chapter 5  RESULTS AND DISCUSSION", 1, page_break=True)
     heading(doc, "5.1  Live Scan Results", 2)
     para(doc, "Two public properties were scanned with the passive profile after confirming that assessment was "
               "permitted: example.com, the IANA documentation domain, and a large commercial storefront. Both scans "
@@ -1168,7 +1231,7 @@ def build():
 
     heading(doc, "5.3  Performance", 2)
     para(doc, "Scan duration is dominated by the fixed port probe and the certificate-transparency query, both of "
-              "which involve network waits. Figure 5.3 shows a representative breakdown for the fastest completed "
+              "which involve network waits. Figure 5.2 shows a representative breakdown for the fastest completed "
               "run. The bounded crawl adds almost nothing on single-page sites; on content-rich properties it grows "
               "with the number of discovered routes up to the forty-route cap. The important engineering point is "
               "predictability: because every stage has an explicit bound, worst-case duration is a function of the "
@@ -1176,7 +1239,7 @@ def build():
     figure(doc, FIG / "fig_timing.png", "Representative time distribution for a completed scan (example.com)", width=5.0)
 
     heading(doc, "5.4  Posture Comparison", 2)
-    para(doc, "Figure 5.4 compares the two live properties. The commercial site scores lower despite being far "
+    para(doc, "Figure 5.3 compares the two live properties. The commercial site scores lower despite being far "
               "larger and more heavily engineered, because it carries an additional supply-chain finding and the same "
               "header gaps. This is the intended behaviour: the score rewards breadth of good practice, not scale.")
     figure(doc, FIG / "fig_posture.png", "Posture score comparison for the two live scans", width=4.9)
@@ -1203,8 +1266,8 @@ def build():
               "for missed findings. The test suite mitigates implementation risk but not coverage risk.")
 
     # ================= Chapter 6 =================
-    heading(doc, "CHAPTER 6  CONCLUSION AND FUTURE SCOPE", 1, page_break=True)
-    heading(doc, "6.1  Conclusion", 2)
+    heading(doc, "Chapter 6  CONCLUSIONS AND FUTURE SCOPE", 1, page_break=True)
+    heading(doc, "6.1  Conclusions", 2)
     para(doc, "This project set out to build a security scanner that a small team could run routinely without "
               "creating risk. Sentinel Surface achieves that by treating safety as an architectural property rather "
               "than a configuration option: targets pass an allowlist and a DNS-based private-address gate before any "
@@ -1275,8 +1338,8 @@ def build():
         set_run_font(p.add_run(ref), 11)
 
     # ================= Appendices =================
-    heading(doc, "APPENDIX A  KEY SOURCE EXCERPTS", 1, page_break=True)
-    heading(doc, "A.1  Private-Address Policy", 2)
+    heading(doc, "Appendix-I  Key Source Excerpts", 1, page_break=True)
+    heading(doc, "A.1  Private-Address Policy", 3)
     para(doc, "The classification below is the single gate that every target passes before any socket is opened. "
               "IPv4-mapped IPv6 addresses are unwrapped first so that a mapped loopback address cannot slip through "
               "the IPv6 branch.")
@@ -1303,7 +1366,7 @@ def build():
                "    || (first === 198 && second >= 18 && second <= 19)\n"
                "    || first >= 224;\n"
                "}")
-    heading(doc, "A.2  Password Hash Verification", 2)
+    heading(doc, "A.2  Password Hash Verification", 3)
     para(doc, "Hashes are stored in the form scrypt$N$r$p$salt$hash. Verification recomputes the derived key with "
               "the stored parameters and compares with a timing-safe equality check.")
     code_block(doc,
@@ -1315,7 +1378,7 @@ def build():
                "    { N: Number(N), r: Number(r), p: Number(p) });\n"
                "  return safeEqual(derived.toString('hex'), expected);\n"
                "}")
-    heading(doc, "A.3  Authentication Gate", 2)
+    heading(doc, "A.3  Authentication Gate", 3)
     para(doc, "The middleware order guarantees that the health probe stays public while every other route requires "
               "either valid Basic credentials or a bearer token bound to a live session.")
     code_block(doc,
@@ -1325,7 +1388,7 @@ def build():
                "  response.set('WWW-Authenticate', 'Basic realm=\"Sentinel Surface\"');\n"
                "  response.status(401).json({ error: 'Authentication required.' });\n"
                "});")
-    heading(doc, "A.4  Posture Scoring", 2)
+    heading(doc, "A.4  Posture Scoring", 3)
     code_block(doc,
                "export function calculatePosture(findings) {\n"
                "  const weights = { High: 18, Medium: 9, Low: 3 };\n"
@@ -1342,7 +1405,7 @@ def build():
                "    : score >= 75 ? 'B' : score >= 60 ? 'C' : 'D' };\n"
                "}")
 
-    heading(doc, "APPENDIX B  API USAGE", 1, page_break=True)
+    heading(doc, "Appendix-II  API Usage and Sample Payload", 1, page_break=True)
     para(doc, "The API is documented below by example; every non-health route requires authentication.")
     table(
         doc,
@@ -1379,7 +1442,7 @@ def build():
                "curl -u pentester:*** -o report.html \\\n"
                "  http://127.0.0.1:8787/api/reports/html/<id>")
 
-    heading(doc, "APPENDIX C  SAMPLE RESULT PAYLOAD (ABRIDGED)", 1, page_break=True)
+    heading(doc, "B.1  Sample Result Payload (abridged)", 3, page_break=True)
     code_block(doc,
                '{\n'
                '  "id": "b5a98623-...",\n'
@@ -1409,7 +1472,7 @@ def build():
                '  }\n'
                '}')
 
-    heading(doc, "APPENDIX D  FORMATTING, BINDING AND BUILD NOTES", 1, page_break=True)
+    heading(doc, "Appendix-III  Formatting, Binding and Build Notes", 1, page_break=True)
     para(doc, "This document is generated from docs/build_report.py, which produces the DOCX from a single source "
               "of truth and also renders the figures used in Chapters 3\u20135. Regenerating is one command: "
               "python docs/build_report.py.")
@@ -1437,10 +1500,45 @@ def build():
               "and the two lists with exact page numbers. If the prompt does not appear, select the whole document "
               "(Ctrl+A) and press F9, choosing \u201cUpdate entire table\u201d for the contents field. Page numbers "
               "are inserted by the document's footer field, so they follow any later edits automatically.")
-    para(doc, "Institutional placeholders \u2014 institution, department, student and guide names, roll number, "
-              "branch and submission details \u2014 appear in square brackets on the preliminary pages and must be "
-              "replaced before submission. The similarity declaration assumes the institutional threshold of ten "
-              "percent; adjust the wording if the applicable rule differs.")
+    para(doc, "The preliminary pages carry the institutional particulars of the submitting student and the guide, "
+              "taken from the approved template. The similarity declaration assumes the institutional threshold of "
+              "ten percent; adjust the wording if the applicable rule differs.")
+
+    # ---------------- End pages (template requirement) ----------------
+    heading(doc, "Information Regarding Student", 1, page_break=True)
+    table(
+        doc,
+        None,
+        ["Student name", "Email id", "Permanent Address", "Phone Number", "Placement Details", "Photograph"],
+        [["Rakshitha M", "rakshitha.muralidhar26@gmail.com",
+          "1st A Cross Rd, near Vishnuvardhan Statue, Banashankari 3rd Stage, Hosakerehalli, Bengaluru, Karnataka 560085",
+          "94803 17242", "", ""]],
+        widths=[1.05, 1.25, 1.8, 0.85, 0.7, 0.75],
+        font_size=8,
+    )
+
+    heading(doc, "Information Regarding Guide", 1, page_break=True)
+    table(
+        doc,
+        None,
+        ["Guide name", "Email id", "Phone Number", "Photograph"],
+        [["Dr. S Nagaraj", "nagaraj.set@jainuniversity.ac.in", "9943440560", ""]],
+        widths=[1.5, 2.2, 1.2, 1.0],
+        font_size=9,
+    )
+
+    heading(doc, "Photograph Along With Guide", 1, page_break=True)
+    para(doc, "Affix a recent photograph of the student with the project guide in the space below.", italic=True,
+         align=WD_ALIGN_PARAGRAPH.CENTER, space_after=18)
+    box = doc.add_table(rows=1, cols=1)
+    box.style = "Table Grid"
+    box.rows[0].height = Inches(3.2)
+    cell = box.rows[0].cells[0]
+    cell.width = Inches(5.5)
+    holder = cell.paragraphs[0]
+    holder.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    holder.paragraph_format.space_before = Pt(90)
+    set_run_font(holder.add_run("Photograph"), 11, italic=True, color="#94A3B8")
 
     # Mark fields dirty so Word offers to update them on open
     settings = doc.settings.element
